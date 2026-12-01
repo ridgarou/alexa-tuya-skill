@@ -1,0 +1,21 @@
+services:
+  probe:
+    build:
+      context: ../..
+      dockerfile: deployment/docker/Dockerfile
+    environment:
+      TUYA_CLIENT_ID: ${TUYA_CLIENT_ID:-}
+      TUYA_SCHEMA: ${TUYA_SCHEMA:-}
+    volumes:
+      - tuya-session:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    restart: "no"
+volumes:
+  tuya-session:

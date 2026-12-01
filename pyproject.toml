@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "alexa-tuya-skill"
-version = "0.1.0.dev0"
+version = "0.1.0.dev1"
 description = "Experimental Alexa Smart Home bridge for Tuya devices"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -12,6 +12,10 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10"]
+tuya = ["tuya-device-sharing-sdk==0.2.15", "qrcode>=8,<9"]
+
+[project.scripts]
+alexa-tuya = "alexa_tuya_skill.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

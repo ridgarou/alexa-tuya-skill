@@ -17,6 +17,7 @@ USER root
 RUN pip install --no-cache-dir 'httpx>=0.28,<1'
 COPY --chmod=0644 tests/test_admin_web.py /tmp/test_admin_web.py
 COPY --chmod=0644 tests/test_command_execution.py /tmp/test_command_execution.py
+COPY --chmod=0644 tests/test_alexa_protocol.py /tmp/test_alexa_protocol.py
 USER 10001:10001
 RUN python -m unittest discover -s /tmp -p 'test_*.py' -v
 

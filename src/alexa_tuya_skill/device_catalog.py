@@ -153,6 +153,13 @@ def configure_policy(catalog, device, *, blocked, allow_write, min_c, max_c):
     validate_catalog(catalog)
 
 
+class SetpointOutOfRange(ValueError):
+    def __init__(self, min_c, max_c):
+        self.min_c = min_c
+        self.max_c = max_c
+        super().__init__("Temperature outside configured limits")
+
+
 def authorize_setpoint(catalog, device_id, celsius):
     """Fail closed for future Alexa commands; no network or device writes."""
     validate_catalog(catalog)
@@ -167,6 +174,8 @@ def authorize_setpoint(catalog, device_id, celsius):
         target = Decimal(str(celsius))
     except (InvalidOperation, ValueError):
         raise ValueError("Invalid temperature") from None
-    if not target.is_finite() or not policy["min_c"] <= target <= policy["max_c"]:
-        raise ValueError("Temperature outside configured limits")
+    if not target.is_finite():
+        raise ValueError("Invalid temperature")
+    if not policy["min_c"] <= target <= policy["max_c"]:
+        raise SetpointOutOfRange(policy["min_c"], policy["max_c"])
     return target

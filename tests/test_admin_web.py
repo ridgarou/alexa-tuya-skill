@@ -353,3 +353,56 @@ class AdminTests(unittest.TestCase):
             authorize_setpoint(data, "fake-thermostat", 20)
         clear_selection(data, 1)
         self.assertNotIn("temperature_policy", data["devices"][0])
+
+
+    def discovery(self):
+        response = self.client.get("/api/admin/alexa/discovery-preview", auth=self.auth)
+        self.assertEqual(response.status_code, 200)
+        result = response.json()
+        self.assertTrue(result["preview"])
+        self.assertEqual(result["response"]["event"]["header"]["name"], "Discover.Response")
+        return result
+
+    def test_discovery_default_empty_and_authentication(self):
+        self.assertEqual(self.client.get("/api/admin/alexa/discovery-preview").status_code, 401)
+        self.assertEqual(self.discovery()["response"]["event"]["payload"]["endpoints"], [])
+
+    def test_discovery_without_write_only_sensor(self):
+        self.assertEqual(self.put(self.view(), ["target_temperature", "ambient_temperature"]).status_code, 200)
+        result = self.discovery()
+        endpoints = result["response"]["event"]["payload"]["endpoints"]
+        self.assertEqual(len(endpoints), 1)
+        self.assertEqual(endpoints[0]["displayCategories"], ["TEMPERATURE_SENSOR"])
+        self.assertEqual(result["notices"][0]["reason"], "write_policy_required")
+        self.assertNotIn("Alexa.ThermostatController", str(endpoints))
+        self.assertNotIn("fake-thermostat", str(result))
+
+    def test_discovery_heating_profile_with_explicit_policy(self):
+        data = self.store.load()
+        data["devices"][0]["product_name"] = "beca_zigbee"
+        self.store.save(data)
+        self.assertEqual(self.put(self.view(), ["target_temperature", "ambient_temperature"]).status_code, 200)
+        self.assertEqual(self.policy(self.view(), allow_write=True).status_code, 200)
+        endpoint = self.discovery()["response"]["event"]["payload"]["endpoints"][0]
+        self.assertEqual(endpoint["displayCategories"], ["THERMOSTAT", "TEMPERATURE_SENSOR"])
+        controller = next(c for c in endpoint["capabilities"]
+                          if c["interface"] == "Alexa.ThermostatController")
+        self.assertEqual(controller["configuration"]["supportedModes"], ["HEAT"])
+        self.assertEqual(controller["properties"]["supported"], [{"name": "targetSetpoint"}])
+        self.assertNotIn("Alexa.PowerController", str(endpoint))
+        data = self.store.load()
+        data["devices"][0]["alexa_name"] = "New name"
+        data["devices"][0]["online"] = False
+        self.store.save(data)
+        updated = self.discovery()["response"]["event"]["payload"]["endpoints"][0]
+        self.assertEqual(updated["endpointId"], endpoint["endpointId"])
+        self.assertEqual(updated["friendlyName"], "New name")
+        self.assertEqual(self.policy(self.view(), blocked=True).status_code, 200)
+        self.assertEqual(self.discovery()["response"]["event"]["payload"]["endpoints"], [])
+
+    def test_discovery_unknown_heating_profile_not_advertised(self):
+        self.assertEqual(self.put(self.view(), ["target_temperature"]).status_code, 200)
+        self.assertEqual(self.policy(self.view(), allow_write=True).status_code, 200)
+        result = self.discovery()
+        self.assertEqual(result["response"]["event"]["payload"]["endpoints"], [])
+        self.assertEqual(result["notices"][0]["reason"], "heating_profile_not_verified")

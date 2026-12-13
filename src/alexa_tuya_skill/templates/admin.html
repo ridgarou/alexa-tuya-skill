@@ -77,6 +77,7 @@ input[type=text],input[type=password],select{font:inherit;border:1px solid #c9d4
 <button type="submit">Sincronizar inventario</button>
 </form>
 </details>
+<div class="notice"><strong>Alexa Discovery:</strong> <a href="/api/admin/alexa/discovery-preview" target="_blank" rel="noopener noreferrer">Ver respuesta de descubrimiento (JSON)</a>. Solo simulación local. Sin autorización de escritura, el termostato seleccionado puede aparecer como sensor de temperatura, no como controlador.</div>
 <h2>Inventario y selección</h2>
 {% set category_names = {"wk":"Termostato","cz":"Enchufe","kg":"Interruptor","pc":"Regleta","mcs":"Sensor de apertura","wg2":"Gateway / alarma","wnykq":"Mando universal","qt":"Otros / IR"} %}
 {% set spec_names = {"complete":"Completa","partial":"Parcial","unavailable":"No disponible"} %}

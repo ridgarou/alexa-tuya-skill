@@ -20,6 +20,7 @@ from .admin_catalog import (StaleCatalogError, admin_view, replace_selection,
 from .device_catalog import refresh_catalog
 from .cloud_api import CloudApiProvider, CloudApiError, HOSTS
 from .session import SessionStore
+from .alexa_discovery import preview_discovery
 from .cloud_credentials import CloudCredentials, CredentialVault
 from cryptography.exceptions import InvalidTag
 
@@ -182,6 +183,17 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
                                            "devices": devices, "categories": categories,
                                            "filters": filters, "refreshed": refreshed == "1",
                                            "cloud_credentials": credential_status()})
+
+    @app.get("/api/admin/alexa/discovery-preview", dependencies=[Depends(authenticate)])
+    def discovery_preview():
+        try:
+            store = SessionStore(path)
+            with store.locked():
+                return preview_discovery(store.load())
+        except FileNotFoundError:
+            raise HTTPException(409, "Catalog missing") from None
+        except (OSError, ValueError, KeyError, TypeError):
+            raise HTTPException(503, "Catalog unavailable") from None
 
     @app.get("/api/admin/catalog", dependencies=[Depends(authenticate)])
     def get_catalog():

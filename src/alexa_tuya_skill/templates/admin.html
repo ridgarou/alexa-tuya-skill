@@ -78,6 +78,20 @@ input[type=text],input[type=password],select{font:inherit;border:1px solid #c9d4
 </form>
 </details>
 <div class="notice"><strong>Alexa Discovery:</strong> <a href="/api/admin/alexa/discovery-preview" target="_blank" rel="noopener noreferrer">Ver respuesta de descubrimiento (JSON)</a>. Solo simulación local. Sin autorización de escritura, el termostato seleccionado puede aparecer como sensor de temperatura, no como controlador.</div>
+{% if discovery_endpoints and cloud_credentials.usable %}
+<details class="sync">
+<summary>Alexa State Reporting · Consultar estado real</summary>
+<p class="muted">Consulta manual a Tuya y genera una vista previa de StateReport. No envía órdenes ni eventos a Alexa.</p>
+{% for endpoint in discovery_endpoints %}
+<form method="post" action="/api/admin/alexa/state-preview" target="_blank">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="revision" value="{{ catalog.revision }}">
+<input type="hidden" name="endpoint" value="{{ endpoint.endpointId }}">
+<button type="submit">Consultar estado · {{ endpoint.friendlyName }}</button>
+</form>
+{% endfor %}
+</details>
+{% endif %}
 <h2>Inventario y selección</h2>
 {% set category_names = {"wk":"Termostato","cz":"Enchufe","kg":"Interruptor","pc":"Regleta","mcs":"Sensor de apertura","wg2":"Gateway / alarma","wnykq":"Mando universal","qt":"Otros / IR"} %}
 {% set spec_names = {"complete":"Completa","partial":"Parcial","unavailable":"No disponible"} %}

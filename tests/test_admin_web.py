@@ -406,3 +406,92 @@ class AdminTests(unittest.TestCase):
         result = self.discovery()
         self.assertEqual(result["response"]["event"]["payload"]["endpoints"], [])
         self.assertEqual(result["notices"][0]["reason"], "heating_profile_not_verified")
+
+
+    def state_fixture(self, write=False, online=True, invalid=False):
+        import hashlib
+        import json
+        from alexa_tuya_skill.cloud_credentials import CloudCredentials, CredentialVault
+        key = "d4" * 32
+        credentials = CloudCredentials("central-europe", "fake-id", "fake-secret")
+        data = self.store.load()
+        data["project_key"] = credentials.project_key
+        d = data["devices"][0]
+        d["product_name"] = "beca_zigbee"
+        d["selected_capabilities"] = ["target_temperature", "ambient_temperature"]
+        if write:
+            d["temperature_policy"] = {"min_c": 10, "max_c": 28}
+        self.store.save(data)
+        CredentialVault(self.store.path.with_name("cloud-credentials.json"), key).save(
+            credentials, credentials.project_key)
+        calls = []
+        class Provider:
+            def __init__(self, *args):
+                pass
+            def list_devices(self):
+                calls.append("list")
+                return [{"id": "fake-thermostat", "category": "wk", "online": online}]
+            def specification(self, device_id):
+                calls.append("spec")
+                def meta(code, scale):
+                    return {"code": code, "type": "Integer",
+                            "values": json.dumps({"unit": "℃", "min": 0,
+                            "max": 70 * 10**scale, "scale": scale, "step": 1})}
+                return {"category": "wk", "status": [meta("temp_current", 1), meta("temp_set", 0)]}
+            def status(self, device_id):
+                calls.append("status")
+                return [{"code": "temp_current", "value": "bad" if invalid else 193},
+                        {"code": "temp_set", "value": 21}]
+        self.client = TestClient(create_app(self.store.path, PASSWORD, provider_factory=Provider,
+                                            credential_key=key), base_url="http://localhost")
+        view = self.view()
+        endpoint = self.discovery()["response"]["event"]["payload"]["endpoints"][0]
+        return {"endpoint": endpoint["endpointId"], "revision": view["revision"],
+                "csrf_token": view["csrf_token"]}, calls
+
+    def test_state_read_only_scaled_and_filtered(self):
+        form, calls = self.state_fixture()
+        response = self.client.post("/api/admin/alexa/state-preview", auth=self.auth, data=form)
+        self.assertEqual(response.status_code, 200)
+        result = response.json()
+        props = result["response"]["context"]["properties"]
+        values = {p["name"]: p["value"] for p in props}
+        self.assertEqual(values["temperature"], {"value": 19.3, "scale": "CELSIUS"})
+        self.assertEqual(values["connectivity"], {"value": "OK"})
+        self.assertNotIn("targetSetpoint", values)
+        self.assertEqual(calls, ["list", "spec", "status"])
+        self.assertNotIn("fake-secret", response.text)
+        self.assertNotIn("fake-thermostat", response.text)
+        self.assertTrue(result["preview"])
+
+    def test_state_with_write_policy_reports_setpoint_without_writing(self):
+        form, calls = self.state_fixture(write=True)
+        response = self.client.post("/api/admin/alexa/state-preview", auth=self.auth, data=form)
+        self.assertEqual(response.status_code, 200)
+        props = response.json()["response"]["context"]["properties"]
+        values = {p["name"]: p["value"] for p in props}
+        self.assertEqual(values["targetSetpoint"], {"value": 21.0, "scale": "CELSIUS"})
+
+    def test_state_offline_no_fabricated_values(self):
+        form, calls = self.state_fixture(online=False)
+        response = self.client.post("/api/admin/alexa/state-preview", auth=self.auth, data=form)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(calls, ["list"])
+        self.assertNotIn("StateReport", response.text)
+
+    def test_state_invalid_data_fails_closed(self):
+        form, calls = self.state_fixture(invalid=True)
+        response = self.client.post("/api/admin/alexa/state-preview", auth=self.auth, data=form)
+        self.assertEqual(response.status_code, 503)
+
+    def test_state_security(self):
+        form, calls = self.state_fixture()
+        path = "/api/admin/alexa/state-preview"
+        self.assertEqual(self.client.post(path, data=form).status_code, 401)
+        self.assertEqual(self.client.post(path, auth=self.auth,
+                         data={**form, "csrf_token": "bad"}).status_code, 403)
+        self.assertEqual(self.client.post(path, auth=self.auth,
+                         data={**form, "endpoint": "unknown"}).status_code, 404)
+        self.assertEqual(self.client.post(path, auth=self.auth,
+                         data={**form, "revision": "stale"}).status_code, 409)
+        self.assertEqual(calls, [])

@@ -21,6 +21,7 @@ from .device_catalog import refresh_catalog
 from .cloud_api import CloudApiProvider, CloudApiError, HOSTS
 from .session import SessionStore
 from .alexa_discovery import preview_discovery
+from .alexa_state import preview_state, resolve_endpoint, EndpointUnavailable
 from .cloud_credentials import CloudCredentials, CredentialVault
 from cryptography.exceptions import InvalidTag
 
@@ -182,7 +183,8 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
                                           {"catalog": catalog, "csrf": csrf,
                                            "devices": devices, "categories": categories,
                                            "filters": filters, "refreshed": refreshed == "1",
-                                           "cloud_credentials": credential_status()})
+                                           "cloud_credentials": credential_status(),
+                                           "discovery_endpoints": discovery_preview()["response"]["event"]["payload"]["endpoints"]})
 
     @app.get("/api/admin/alexa/discovery-preview", dependencies=[Depends(authenticate)])
     def discovery_preview():
@@ -194,6 +196,42 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
             raise HTTPException(409, "Catalog missing") from None
         except (OSError, ValueError, KeyError, TypeError):
             raise HTTPException(503, "Catalog unavailable") from None
+
+    @app.post("/api/admin/alexa/state-preview", dependencies=[Depends(authenticate)])
+    def state_preview(endpoint: Annotated[str, Form()], csrf_token: Annotated[str, Form()],
+                      revision: Annotated[str, Form()]):
+        check_csrf(csrf_token)
+        if vault is None:
+            raise HTTPException(503, "Credential storage not enabled")
+        try:
+            store = SessionStore(path)
+            with store.locked():
+                catalog = store.load()
+                if catalog_revision(catalog) != revision:
+                    raise StaleCatalogError()
+                # Reject unselected or blocked endpoints before contacting Tuya.
+                try:
+                    resolve_endpoint(catalog, endpoint)
+                except KeyError:
+                    raise HTTPException(404, "Endpoint not selected") from None
+                record = vault.load_record()
+                if record is None:
+                    raise HTTPException(409, "No saved Cloud credentials")
+                credentials = vault.decrypt(record, catalog["project_key"])
+            provider = provider_factory(credentials.client_id, credentials.client_secret, credentials.region)
+            result = preview_state(catalog, endpoint, provider)
+            with store.locked():
+                if catalog_revision(store.load()) != revision or vault.load_record() != record:
+                    raise StaleCatalogError()
+            return result
+        except StaleCatalogError:
+            raise HTTPException(409, "Catalog or credentials changed; reload") from None
+        except EndpointUnavailable:
+            raise HTTPException(409, "Endpoint unavailable; no state reported") from None
+        except CloudApiError as exc:
+            raise HTTPException(502, str(exc)) from None
+        except (InvalidTag, OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+            raise HTTPException(503, "State unavailable or invalid; no state reported") from None
 
     @app.get("/api/admin/catalog", dependencies=[Depends(authenticate)])
     def get_catalog():

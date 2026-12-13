@@ -430,14 +430,16 @@ class AdminTests(unittest.TestCase):
                 pass
             def list_devices(self):
                 calls.append("list")
-                return [{"id": "fake-thermostat", "category": "wk", "online": online}]
+                return [{"id": "fake-thermostat", "category": "wk", "online": online,
+                         "product_name": "beca_zigbee"}]
             def specification(self, device_id):
                 calls.append("spec")
                 def meta(code, scale):
                     return {"code": code, "type": "Integer",
                             "values": json.dumps({"unit": "℃", "min": 0,
                             "max": 70 * 10**scale, "scale": scale, "step": 1})}
-                return {"category": "wk", "status": [meta("temp_current", 1), meta("temp_set", 0)]}
+                return {"category": "wk", "functions": [meta("temp_set", 0)],
+                        "status": [meta("temp_current", 1), meta("temp_set", 0)]}
             def status(self, device_id):
                 calls.append("status")
                 return [{"code": "temp_current", "value": "bad" if invalid else 193},
@@ -495,3 +497,67 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(self.client.post(path, auth=self.auth,
                          data={**form, "revision": "stale"}).status_code, 409)
         self.assertEqual(calls, [])
+
+
+    def control_request(self, form, operation, temperature):
+        return self.client.post("/api/admin/alexa/control-preview", auth=self.auth,
+                                data={**form, "operation": operation, "temperature": temperature})
+
+    def test_control_absolute_preview(self):
+        form, calls = self.state_fixture(write=True)
+        response = self.control_request(form, "SetTargetTemperature", "22")
+        self.assertEqual(response.status_code, 200)
+        result = response.json()
+        self.assertFalse(result["command_sent"])
+        self.assertEqual(result["current_setpoint_c"], 21)
+        self.assertEqual(result["requested_setpoint_c"], 22)
+        self.assertEqual(result["tuya_command_preview"], {"commands": [{"code": "temp_set", "value": 22}]})
+        self.assertEqual(calls, ["list", "spec", "status"])
+        self.assertNotIn("fake-thermostat", response.text)
+
+    def test_control_relative_preview(self):
+        form, calls = self.state_fixture(write=True)
+        response = self.control_request(form, "AdjustTargetTemperature", "-2")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["requested_setpoint_c"], 19)
+        self.assertEqual(calls, ["list", "spec", "status"])
+
+    def test_control_absolute_policy_rejected_without_cloud(self):
+        form, calls = self.state_fixture(write=True)
+        self.assertEqual(self.control_request(form, "SetTargetTemperature", "29").status_code, 422)
+        self.assertEqual(calls, [])
+
+    def test_control_relative_policy_and_device_step(self):
+        form, calls = self.state_fixture(write=True)
+        self.assertEqual(self.control_request(form, "AdjustTargetTemperature", "8").status_code, 422)
+        self.assertEqual(self.control_request(form, "SetTargetTemperature", "21.5").status_code, 422)
+
+    def test_control_no_permission(self):
+        form, calls = self.state_fixture()
+        self.assertEqual(self.control_request(form, "SetTargetTemperature", "22").status_code, 403)
+        self.assertEqual(calls, [])
+
+    def test_control_offline(self):
+        form, calls = self.state_fixture(write=True, online=False)
+        self.assertEqual(self.control_request(form, "SetTargetTemperature", "22").status_code, 409)
+        self.assertEqual(calls, ["list"])
+
+    def test_control_malformed_and_csrf(self):
+        form, calls = self.state_fixture(write=True)
+        self.assertEqual(self.control_request(form, "SetTargetTemperature", "NaN").status_code, 422)
+        self.assertEqual(self.control_request(form, "SetThermostatMode", "1").status_code, 422)
+        self.assertEqual(self.control_request({**form, "csrf_token": "bad"},
+                         "SetTargetTemperature", "22").status_code, 403)
+        self.assertEqual(calls, [])
+
+    def test_control_payload_contract(self):
+        from alexa_tuya_skill.alexa_control import parse_temperature_request
+        self.assertEqual(parse_temperature_request("AdjustTargetTemperature",
+                         {"targetSetpointDelta": {"value": -1, "scale": "CELSIUS"}}), -1)
+        for payload in (
+            {"targetSetpoint": {"value": 72, "scale": "FAHRENHEIT"}},
+            {"targetSetpoint": {"value": True, "scale": "CELSIUS"}},
+            {"targetSetpoint": {"value": 20, "scale": "CELSIUS"}, "schedule": {}},
+        ):
+            with self.assertRaises(ValueError):
+                parse_temperature_request("SetTargetTemperature", payload)

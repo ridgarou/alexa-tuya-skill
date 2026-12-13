@@ -92,6 +92,25 @@ input[type=text],input[type=password],select{font:inherit;border:1px solid #c9d4
 {% endfor %}
 </details>
 {% endif %}
+{% if discovery_endpoints and cloud_credentials.usable %}
+<details class="sync">
+<summary>Alexa Device Control · Simular orden</summary>
+<p class="muted">Valida una consigna absoluta o un cambio relativo con el estado y las especificaciones actuales. No modifica la temperatura.</p>
+{% for endpoint in discovery_endpoints %}
+{% if endpoint.capabilities|selectattr("interface", "equalto", "Alexa.ThermostatController")|list %}
+<form method="post" action="/api/admin/alexa/control-preview" target="_blank">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="revision" value="{{ catalog.revision }}">
+<input type="hidden" name="endpoint" value="{{ endpoint.endpointId }}">
+<label>Dispositivo<span>{{ endpoint.friendlyName }}</span></label>
+<label>Operación<select name="operation"><option value="SetTargetTemperature">Fijar temperatura</option><option value="AdjustTargetTemperature">Subir o bajar temperatura</option></select></label>
+<label>Temperatura o incremento (°C)<input type="number" name="temperature" step="any" min="-100" max="100" required></label>
+<button type="submit">Simular orden</button>
+</form>
+{% endif %}
+{% endfor %}
+</details>
+{% endif %}
 <h2>Inventario y selección</h2>
 {% set category_names = {"wk":"Termostato","cz":"Enchufe","kg":"Interruptor","pc":"Regleta","mcs":"Sensor de apertura","wg2":"Gateway / alarma","wnykq":"Mando universal","qt":"Otros / IR"} %}
 {% set spec_names = {"complete":"Completa","partial":"Parcial","unavailable":"No disponible"} %}

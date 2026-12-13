@@ -6,6 +6,7 @@ services:
       dockerfile: deployment/docker/Dockerfile.admin
     environment:
       ALEXA_TUYA_ADMIN_PASSWORD: ${ALEXA_TUYA_ADMIN_PASSWORD:?Set a private admin password}
+      ALEXA_TUYA_CREDENTIAL_KEY: ${ALEXA_TUYA_CREDENTIAL_KEY:-}
     ports:
       - "127.0.0.1:18765:8000"
     volumes:

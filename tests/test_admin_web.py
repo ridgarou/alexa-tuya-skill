@@ -29,7 +29,7 @@ class AdminTests(unittest.TestCase):
         self.store.save(dict(schema_version=1, project_key="fake-project",
                              synced_at="2000-01-01T00:00:00+00:00",
                              devices=[thermostat, plug]))
-        self.client = TestClient(create_app(self.store.path, PASSWORD),
+        self.client = TestClient(create_app(self.store.path, PASSWORD, credential_key=""),
                                  base_url="http://localhost")
         self.auth = ("admin", PASSWORD)
 
@@ -184,3 +184,84 @@ class AdminTests(unittest.TestCase):
             "client_secret": "DO_NOT_ECHO"})
         self.assertEqual(response.status_code, 422)
         self.assertNotIn("DO_NOT_ECHO", response.text)
+
+
+    def test_encrypted_credentials_lifecycle(self):
+        import hashlib
+        data = self.store.load()
+        data["project_key"] = hashlib.sha256(b"central-europe:fake-id").hexdigest()
+        self.store.save(data)
+        calls = []
+        class Provider:
+            def __init__(self, client_id, secret, region):
+                calls.append((client_id, secret, region))
+            def list_devices(self):
+                return [dict(id="fake-thermostat", name="Synthetic", product_name="Synthetic",
+                             category="wk", online=True, subdevice=True)]
+            def specification(self, device_id):
+                return {"functions": [{"code": "temp_set"}], "status": [{"code": "temp_set"}]}
+        def client(key):
+            return TestClient(create_app(self.store.path, PASSWORD, provider_factory=Provider,
+                                        credential_key=key), base_url="http://localhost")
+        key = "a1" * 32
+        self.client = client(key)
+        view = self.view()
+        form = {"revision": view["revision"], "csrf_token": view["csrf_token"],
+                "region": "central-europe", "client_id": "fake-id",
+                "client_secret": "SYNTHETIC_SECRET_DO_NOT_STORE", "remember": "true"}
+        self.assertEqual(self.client.post("/catalog/sync", auth=self.auth, data=form,
+                                         follow_redirects=False).status_code, 303)
+        vault_path = self.store.path.with_name("cloud-credentials.json")
+        self.assertEqual(vault_path.stat().st_mode & 0o777, 0o600)
+        for value in ("fake-id", "SYNTHETIC_SECRET_DO_NOT_STORE", key):
+            self.assertNotIn(value, vault_path.read_text())
+        self.assertTrue(self.view()["cloud_credentials"]["usable"])
+        self.assertNotIn("SYNTHETIC_SECRET_DO_NOT_STORE", self.client.get("/", auth=self.auth).text)
+        self.client = client(key)
+        view = self.view()
+        form = {"revision": view["revision"], "csrf_token": view["csrf_token"]}
+        self.assertEqual(self.client.post("/catalog/sync-saved", auth=self.auth, data=form,
+                                         follow_redirects=False).status_code, 303)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], calls[1])
+        self.client = client("b2" * 32)
+        view = self.view()
+        self.assertFalse(view["cloud_credentials"]["usable"])
+        form = {"revision": view["revision"], "csrf_token": view["csrf_token"]}
+        self.assertEqual(self.client.post("/catalog/sync-saved", auth=self.auth, data=form).status_code, 409)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.client.post("/cloud/forget", auth=self.auth,
+                         data={**form, "csrf_token": "bad"}).status_code, 403)
+        self.assertTrue(vault_path.exists())
+        self.assertEqual(self.client.post("/cloud/forget", auth=self.auth, data=form,
+                                         follow_redirects=False).status_code, 303)
+        self.assertFalse(vault_path.exists())
+        self.assertFalse(self.view()["cloud_credentials"]["configured"])
+
+    def test_vault_rejects_tampering_and_other_project(self):
+        from cryptography.exceptions import InvalidTag
+        from alexa_tuya_skill.cloud_credentials import CloudCredentials, CredentialVault
+        creds = CloudCredentials("central-europe", "fake-id", "fake-secret")
+        vault = CredentialVault(self.store.path.with_name("vault.json"), "c3" * 32)
+        vault.save(creds, creds.project_key)
+        record = vault.load_record()
+        self.assertEqual(vault.decrypt(record, creds.project_key), creds)
+        with self.assertRaises(InvalidTag):
+            vault.decrypt(record, "other-project")
+        import base64
+        raw = bytearray(base64.b64decode(record["ciphertext"]))
+        raw[0] ^= 1
+        record["ciphertext"] = base64.b64encode(raw).decode()
+        with self.assertRaises(InvalidTag):
+            vault.decrypt(record, creds.project_key)
+
+    def test_remember_requires_master_key(self):
+        self.client = TestClient(create_app(self.store.path, PASSWORD, credential_key=""),
+                                 base_url="http://localhost")
+        view = self.view()
+        response = self.client.post("/catalog/sync", auth=self.auth, data={
+            "revision": view["revision"], "csrf_token": view["csrf_token"],
+            "region": "central-europe", "client_id": "fake-id", "client_secret": "fake-secret",
+            "remember": "true"})
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(self.store.path.with_name("cloud-credentials.json").exists())

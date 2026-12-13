@@ -28,3 +28,18 @@ not persisted or echoed in validation errors. The same project is required.
 Optimistic revision checks protect concurrent changes; refresh refuses to drop
 existing selections. Aliases survive refresh by device ID. No automatic polling,
 actual Alexa publication or new device control is enabled. Keep SSH-only access.
+
+## Administration v3: encrypted Cloud credentials
+
+The optional credential vault uses AES-256-GCM with a random 96-bit nonce and
+project-bound authenticated data. See the Spanish setup for generating the
+external key in the existing private host environment file. The volume stores
+only an encrypted record, not the master key. Host/Docker administrators and
+the application can access the key; this does not protect a compromised host.
+Back up the key separately. Losing it requires entering credentials again.
+Local deletion does not revoke Tuya authorization or purge backups.
+Catalog and credential files are individually atomic, not a joint transaction.
+A failed credential save may leave the catalog refreshed. Saved credentials
+are opt-in, used only for manual sync, never echoed in the API or stored as
+tokens. No device control, Alexa publication, polling or AWS services are added.
+The future AWS secret adapter is not implemented. Keep SSH-only access.

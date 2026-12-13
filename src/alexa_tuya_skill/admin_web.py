@@ -20,6 +20,8 @@ from .admin_catalog import (StaleCatalogError, admin_view, replace_selection,
 from .device_catalog import refresh_catalog
 from .cloud_api import CloudApiProvider, CloudApiError, HOSTS
 from .session import SessionStore
+from .cloud_credentials import CloudCredentials, CredentialVault
+from cryptography.exceptions import InvalidTag
 
 
 class Selection(BaseModel):
@@ -28,12 +30,15 @@ class Selection(BaseModel):
     alexa_name: str | None = Field(default=None, max_length=128)
 
 
-def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiProvider):
+def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiProvider, credential_key=None):
     if password is None:
         password = os.environ.get("ALEXA_TUYA_ADMIN_PASSWORD", "")
     if len(password) < 24 or not password.isascii():
         raise RuntimeError("Set a strong ASCII administration password (24+ characters)")
     path = catalog_path or "/data/catalog.json"
+    if credential_key is None:
+        credential_key = os.environ.get("ALEXA_TUYA_CREDENTIAL_KEY", "")
+    vault = CredentialVault(Path(path).with_name("cloud-credentials.json"), credential_key) if credential_key else None
     csrf = hmac.new(password.encode(), b"alexa-tuya-admin-csrf-v1",
                     hashlib.sha256).hexdigest()
     app = FastAPI(title="Alexa Tuya Skill Admin", docs_url=None,
@@ -69,6 +74,25 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
             "default-src 'none'; style-src 'unsafe-inline'; "
             "form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         return response
+
+    def credential_status():
+        if vault is None:
+            return {"enabled": False, "configured": False, "usable": False}
+        try:
+            store = SessionStore(path)
+            with store.locked():
+                catalog = store.load()
+                record = vault.load_record()
+                if record is None:
+                    return {"enabled": True, "configured": False, "usable": False}
+                try:
+                    credentials = vault.decrypt(record, catalog["project_key"])
+                    return {"enabled": True, "configured": True, "usable": True,
+                            "region": credentials.region}
+                except (InvalidTag, ValueError, TypeError, KeyError, AttributeError):
+                    return {"enabled": True, "configured": True, "usable": False}
+        except (OSError, ValueError, TypeError, KeyError):
+            return {"enabled": True, "configured": False, "usable": False}
 
     def read_catalog():
         try:
@@ -112,11 +136,13 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
         return templates.TemplateResponse(request, "admin.html",
                                           {"catalog": catalog, "csrf": csrf,
                                            "devices": devices, "categories": categories,
-                                           "filters": filters, "refreshed": refreshed == "1"})
+                                           "filters": filters, "refreshed": refreshed == "1",
+                                           "cloud_credentials": credential_status()})
 
     @app.get("/api/admin/catalog", dependencies=[Depends(authenticate)])
     def get_catalog():
-        return {**read_catalog(), "csrf_token": csrf}
+        return {**read_catalog(), "csrf_token": csrf,
+                "cloud_credentials": credential_status()}
 
     @app.put("/api/admin/devices/{device_ref}/selection", dependencies=[Depends(authenticate)])
     def put_selection(device_ref: str, selection: Selection,
@@ -135,37 +161,77 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
         update(device_ref, capabilities, revision, alexa_name)
         return RedirectResponse("/", status_code=303)
 
-    @app.post("/catalog/sync", dependencies=[Depends(authenticate)])
-    def sync_catalog(revision: Annotated[str, Form()], csrf_token: Annotated[str, Form()],
-                     region: Annotated[str, Form()], client_id: Annotated[str, Form()],
-                     client_secret: Annotated[str, Form()]):
-        check_csrf(csrf_token)
-        if (region not in HOSTS or not 1 <= len(client_id) <= 256
-                or not 1 <= len(client_secret) <= 256):
-            raise HTTPException(422, "Invalid Cloud configuration")
-        project_key = hashlib.sha256((region + ":" + client_id).encode()).hexdigest()
+    def synchronize(expected_revision, credentials=None, *, use_saved=False, remember=False):
+        if (use_saved or remember) and vault is None:
+            raise HTTPException(503, "Credential storage is not enabled")
         try:
             store = SessionStore(path)
             with store.locked():
                 previous = store.load()
-                if catalog_revision(previous) != revision:
+                if catalog_revision(previous) != expected_revision:
                     raise StaleCatalogError()
-                if previous["project_key"] != project_key:
+                record = vault.load_record() if (use_saved or remember) else None
+                if use_saved:
+                    if record is None:
+                        raise HTTPException(409, "No saved Cloud credentials")
+                    try:
+                        credentials = vault.decrypt(record, previous["project_key"])
+                    except (InvalidTag, ValueError, TypeError, KeyError, AttributeError):
+                        raise HTTPException(409, "Saved credentials cannot be decrypted; configure again") from None
+                if previous["project_key"] != credentials.project_key:
                     raise HTTPException(409, "Cloud project does not match the existing catalog")
-            # No lock held during remote requests; recheck revision before committing.
-            provider = provider_factory(client_id, client_secret, region)
-            refreshed = refresh_catalog(provider, project_key, previous)
+            provider = provider_factory(credentials.client_id, credentials.client_secret, credentials.region)
+            refreshed = refresh_catalog(provider, credentials.project_key, previous)
             ensure_selections_preserved(previous, refreshed)
+            with store.locked():
+                if catalog_revision(store.load()) != expected_revision:
+                    raise StaleCatalogError()
+                if (use_saved or remember) and vault.load_record() != record:
+                    raise StaleCatalogError()
+                # Independently atomic files, under the same lock. No write to Tuya.
+                store.save(refreshed)
+                if remember:
+                    vault.save(credentials, previous["project_key"])
+            return RedirectResponse("/?refreshed=1", status_code=303)
+        except StaleCatalogError:
+            raise HTTPException(409, "Catalog or credentials changed, or a selection would be lost; reload and review")
+        except CloudApiError as exc:
+            raise HTTPException(502, str(exc)) from None
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+            raise HTTPException(503, "Catalog synchronization failed") from None
+
+    @app.post("/catalog/sync", dependencies=[Depends(authenticate)])
+    def sync_catalog(revision: Annotated[str, Form()], csrf_token: Annotated[str, Form()],
+                     region: Annotated[str, Form()], client_id: Annotated[str, Form()],
+                     client_secret: Annotated[str, Form()],
+                     remember: Annotated[bool, Form()] = False):
+        check_csrf(csrf_token)
+        try:
+            credentials = CloudCredentials(region, client_id, client_secret)
+        except ValueError:
+            raise HTTPException(422, "Invalid Cloud configuration") from None
+        return synchronize(revision, credentials, remember=remember)
+
+    @app.post("/catalog/sync-saved", dependencies=[Depends(authenticate)])
+    def sync_saved(revision: Annotated[str, Form()], csrf_token: Annotated[str, Form()]):
+        check_csrf(csrf_token)
+        return synchronize(revision, use_saved=True)
+
+    @app.post("/cloud/forget", dependencies=[Depends(authenticate)])
+    def forget_credentials(revision: Annotated[str, Form()], csrf_token: Annotated[str, Form()]):
+        check_csrf(csrf_token)
+        if vault is None:
+            raise HTTPException(503, "Credential storage is not enabled")
+        try:
+            store = SessionStore(path)
             with store.locked():
                 if catalog_revision(store.load()) != revision:
                     raise StaleCatalogError()
-                store.save(refreshed)
-            return RedirectResponse("/?refreshed=1", status_code=303)
+                vault.delete()
+            return RedirectResponse("/", status_code=303)
         except StaleCatalogError:
-            raise HTTPException(409, "Catalog changed or a selection would be lost; reload and review")
-        except CloudApiError as exc:
-            raise HTTPException(502, str(exc)) from None
-        except (OSError, RuntimeError, ValueError, KeyError, TypeError):
-            raise HTTPException(503, "Catalog synchronization failed") from None
+            raise HTTPException(409, "Catalog changed; reload before deleting credentials") from None
+        except (OSError, ValueError, KeyError, TypeError):
+            raise HTTPException(503, "Credential deletion failed") from None
 
     return app

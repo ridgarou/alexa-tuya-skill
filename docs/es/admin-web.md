@@ -54,3 +54,33 @@ alguna selección existente, se rechaza sin modificar el fichero. El alias se
 conserva por ID y se puede borrar dejando el campo vacío. No hay migración de
 esquema ni cambios de permisos Tuya. Las selecciones siguen siendo intenciones,
 no autorización de control. Mantener el acceso exclusivo por túnel SSH.
+
+## Administración v3: credenciales cifradas
+
+En feature/admin-web-v3, habilitar el almacén opcional añadiendo una clave
+aleatoria al fichero privado del host existente, sin mostrarla en pantalla:
+
+    chmod 600 /root/.alexa-tuya-admin.env
+    grep -q '^ALEXA_TUYA_CREDENTIAL_KEY=' /root/.alexa-tuya-admin.env || (umask 077; printf '\nALEXA_TUYA_CREDENTIAL_KEY=%s\n' "$(openssl rand -hex 32)" >> /root/.alexa-tuya-admin.env)
+
+Reconstruir y recrear admin como en las instrucciones anteriores. En la web,
+introducir las credenciales del mismo proyecto y marcar Guardar credenciales
+cifradas tras sincronizar. Tras una sincronización satisfactoria, podrá usarse
+el botón de sincronización con credenciales guardadas. Se puede eliminar la
+configuración local; esto no revoca la autorización de Tuya ni borra el catálogo.
+
+El almacén usa AES-256-GCM, nonce aleatorio de 96 bits y datos autenticados
+ligados a la huella del proyecto. El archivo /data/cloud-credentials.json es
+privado (0600) y se cifra con la clave externa, que no está en el volumen ni en
+Git. El administrador del host/Docker y el proceso de aplicación pueden
+acceder a la clave: no protege frente a un host comprometido. No compartir
+docker inspect ni compose config. Conservar la clave separada de las copias del
+volumen; si se pierde o cambia, reintroducir las credenciales. La eliminación
+no purga copias antiguas ni revoca claves Cloud. Los archivos de catálogo y
+credenciales se reemplazan atómicamente de forma individual, no como una
+transacción conjunta. Si falla el guardado tras sincronizar, el catálogo puede
+haberse actualizado. No se almacenan tokens ni se hace polling.
+
+Mantener el acceso exclusivo por SSH. AWS requerirá su propio adaptador de
+secretos y permisos IAM; todavía no está implementado. No se habilita el control
+de dispositivos ni Alexa con este cambio.

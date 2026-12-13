@@ -43,13 +43,34 @@ input[type=text],input[type=password],select{font:inherit;border:1px solid #c9d4
 {% if refreshed %}<div class="notice">Catálogo sincronizado correctamente.</div>{% endif %}
 <details class="sync">
 <summary>Sincronizar con Tuya Cloud</summary>
-<p class="muted">Consulta manual del proyecto existente. Las credenciales se usan solo durante la petición y no se guardan.</p>
+<p class="muted">Consulta manual del proyecto existente. No hay sincronizaciones automáticas.</p>
+{% if cloud_credentials.usable %}
+<p><span class="badge online">Credenciales guardadas</span> · {{ cloud_credentials.region }}</p>
+<form action="/catalog/sync-saved" method="post">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="revision" value="{{ catalog.revision }}">
+<button type="submit">Sincronizar con credenciales guardadas</button>
+</form>
+{% elif cloud_credentials.configured %}
+<p>Las credenciales guardadas no se pueden leer. Introduce las credenciales de nuevo.</p>
+{% elif not cloud_credentials.enabled %}
+<p class="muted">Almacenamiento cifrado deshabilitado. Puedes sincronizar sin guardar credenciales.</p>
+{% endif %}
+{% if cloud_credentials.configured %}
+<form action="/cloud/forget" method="post">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="revision" value="{{ catalog.revision }}">
+<button type="submit">Eliminar credenciales guardadas</button>
+</form>
+{% endif %}
+<p class="muted">Configura o actualiza las credenciales del proyecto Tuya:</p>
 <form action="/catalog/sync" method="post" autocomplete="off">
 <input type="hidden" name="csrf_token" value="{{ csrf }}">
 <input type="hidden" name="revision" value="{{ catalog.revision }}">
 <label>Centro de datos<select name="region"><option value="central-europe">Europa Central</option><option value="western-europe">Europa Occidental</option></select></label>
 <label>Access ID<input type="password" name="client_id" required maxlength="256" autocomplete="off"></label>
 <label>Access Secret<input type="password" name="client_secret" required maxlength="256" autocomplete="off"></label>
+{% if cloud_credentials.enabled %}<label><input type="checkbox" name="remember" value="true">Guardar credenciales cifradas tras sincronizar</label>{% endif %}
 <button type="submit">Sincronizar inventario</button>
 </form>
 </details>

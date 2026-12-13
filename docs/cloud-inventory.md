@@ -12,3 +12,13 @@ write authorization, and no devices are automatically exposed to Alexa.
 Reference: https://developer.tuya.com/en/docs/cloud/734e8088a6?id=Kcspwthd1f5tb
 
 Live endpoint access and offline tests require validation before merging.
+
+## Incomplete specifications
+
+The catalog distinguishes complete, partial and unavailable specifications.
+Missing, malformed and empty lists are not interchangeable. Valid codes are
+preserved independently; errors contain sanitized field-level diagnostics.
+Exit 2 means incomplete details, not necessarily failed device discovery.
+Code-based candidate capabilities are hints only: device types, effective
+permissions and explicit Alexa publication remain separate validation steps.
+Gateway administration is not classified for control.

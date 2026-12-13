@@ -8,9 +8,13 @@ import warnings
 from .cloud_api import CloudApiError, CloudApiProvider, HOSTS
 
 
+from .capability_catalog import inspect_specification, candidate_capabilities
+
+
 def catalog(provider, *, details=False, show_names=False):
     output = []
     errors = 0
+    partial = 0
     for index, device in enumerate(provider.list_devices(), 1):
         entry = {k: device[k] for k in ("category", "online", "subdevice")}
         entry["number"] = index
@@ -20,13 +24,24 @@ def catalog(provider, *, details=False, show_names=False):
         if details:
             try:
                 spec = provider.specification(device["id"])
-                entry["function_codes"] = sorted(f["code"] for f in spec["functions"])
-                entry["status_codes"] = sorted(s["code"] for s in spec["status"])
+                entry.update(inspect_specification(spec))
+                if entry["specification_state"] == "partial":
+                    partial += 1
+                elif entry["specification_state"] == "unavailable":
+                    errors += 1
             except (CloudApiError, OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
                 errors += 1
-                entry["specification_error"] = str(exc) if isinstance(exc, CloudApiError) else type(exc).__name__
+                entry["specification_state"] = "unavailable"
+                entry["specification_error"] = (
+                    str(exc) if isinstance(exc, CloudApiError) else
+                    "missing_result" if isinstance(exc, KeyError) and exc.args == ("result",)
+                    else type(exc).__name__)
+            entry["candidate_capabilities"] = candidate_capabilities(
+                entry["category"], entry.get("function_codes", []),
+                entry.get("status_codes", []))
         output.append(entry)
-    return {"count": len(output), "specification_errors": errors, "devices": output}
+    return {"count": len(output), "specification_errors": errors,
+            "specification_partial": partial, "devices": output}
 
 
 def main():
@@ -45,9 +60,10 @@ def main():
             secret = getpass.getpass("Cloud Access Secret: ")
         provider = CloudApiProvider(client_id, secret, args.region)
         result = catalog(provider, details=args.details, show_names=args.show_names)
-        print("CLOUD_INVENTORY: OK")
+        print("CLOUD_INVENTORY: PARTIAL" if (result["specification_errors"] or
+              result["specification_partial"]) else "CLOUD_INVENTORY: OK")
         print(json.dumps(result, indent=2, ensure_ascii=False))
-        return 2 if result["specification_errors"] else 0
+        return 2 if (result["specification_errors"] or result["specification_partial"]) else 0
     except CloudApiError as exc:
         print(str(exc), file=sys.stderr)
         return 1

@@ -21,3 +21,17 @@ Referencia: https://developer.tuya.com/en/docs/cloud/734e8088a6?id=Kcspwthd1f5tb
 Pruebas offline:
 
     docker compose -f deployment/docker/compose.yml run --rm -T --entrypoint sh probe -c 'cat > /tmp/test_cloud_inventory.py && python -m unittest discover -s /tmp -p test_cloud_inventory.py -v' < tests/test_cloud_inventory.py
+
+## Especificaciones incompletas
+
+El catálogo distingue `complete` (ambas listas válidas, incluso vacías), `partial`
+(alguna información válida con campos ausentes o incorrectos) y `unavailable`.
+Las incidencias identifican únicamente nombres de campos conocidos, sin volcar
+respuestas privadas. El código de salida 2 indica detalles incompletos; no implica
+que el descubrimiento de dispositivos haya fallado. Los candidatos se deducen
+solo de categoría y códigos: no son permisos efectivos ni dispositivos publicados.
+Los gateways y comandos de administración no se clasifican para control.
+
+Pruebas adicionales offline:
+
+    docker compose -f deployment/docker/compose.yml run --rm -T --entrypoint sh probe -c 'cat > /tmp/test_capability_catalog.py && python -m unittest discover -s /tmp -p test_capability_catalog.py -v' < tests/test_capability_catalog.py

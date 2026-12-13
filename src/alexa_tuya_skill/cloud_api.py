@@ -7,6 +7,7 @@ import json
 import re
 import time
 import uuid
+from urllib.parse import urlencode
 from decimal import Decimal, InvalidOperation
 
 HOSTS = {
@@ -109,6 +110,40 @@ class CloudApiProvider:
             raise ValueError("Invalid device ID")
         path = f"/v1.0/iot-03/devices/{device_id}/{suffix}"
         return self._get(path, self._access_token())
+
+    def list_devices(self):
+        """Read all project devices; return only explicit non-secret fields."""
+        result = []
+        seen = set()
+        cursor = None
+        page_size = 20
+        for _ in range(100):
+            params = {"page_size": page_size}
+            if cursor is not None:
+                params["last_id"] = cursor
+            path = "/v2.0/cloud/thing/device?" + urlencode(sorted(params.items()))
+            page = self._get(path, self._access_token())
+            if not isinstance(page, list) or len(page) > page_size:
+                raise ValueError("Unexpected device list response")
+            for item in page:
+                device_id = item["id"]
+                if not isinstance(device_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", device_id):
+                    raise ValueError("Invalid device ID")
+                if device_id in seen:
+                    raise RuntimeError("Duplicate device in pagination")
+                seen.add(device_id)
+                result.append({
+                    "id": device_id,
+                    "name": item.get("customName") or item.get("name"),
+                    "category": item.get("category"),
+                    "product_name": item.get("productName"),
+                    "online": item.get("isOnline"),
+                    "subdevice": item.get("sub"),
+                })
+            if len(page) < page_size:
+                return result
+            cursor = page[-1]["id"]
+        raise RuntimeError("Inventory page limit exceeded")
 
     def specification(self, device_id):
         return self._device_get(device_id, "specification")

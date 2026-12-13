@@ -18,3 +18,20 @@ No se garantiza que la calefacción no se active. Verificar el equipo y restaura
 manualmente si procede. La consulta de estado es acotada; no hay reintento de
 escritura. Una respuesta de error o timeout no garantiza que no se haya
 aplicado la orden. No se permiten otros comandos ni cambios de protecciones.
+
+## Pruebas unitarias sin acceso a los dispositivos
+
+Desde la raíz del repositorio, después de construir la imagen:
+
+```sh
+docker compose -f deployment/docker/compose.yml run --rm -T \
+  --entrypoint sh probe \
+  -c 'cat > /tmp/test_cloud_write.py && python -m unittest discover -s /tmp -p test_cloud_write.py -v' \
+  < tests/test_cloud_write.py
+```
+
+El proceso del host lee el archivo de pruebas y lo transmite por stdin.
+El usuario no privilegiado del contenedor escribe en el tmpfs de /tmp.
+Esto evita problemas de permisos con bind mounts y no requiere cambiar
+los permisos del repositorio, ejecutar como root dentro del contenedor
+ni montar archivos de credenciales. Son pruebas simuladas sin llamadas a Tuya.

@@ -12,10 +12,19 @@ The service binds to host loopback only; access remotely through an encrypted
 SSH tunnel. Do not expose it directly on the LAN or internet, or through a
 public reverse proxy. The temporary password is passed in the container
 environment and is visible to privileged Docker administrators. No AWS resources
-are created. Production OIDC/OAuth, audit and sync UI remain future work.
+are created. Production OIDC/OAuth, audit and production deployment remain future work.
 
 Build the synthetic HTTP tests with:
 
     docker build --target test -f deployment/docker/Dockerfile.admin .
 
 No actual catalog or credentials are required by the tests.
+
+## Administration v2
+
+The feature/admin-web-v2 branch adds server-side search, filters, Alexa aliases
+and manual inventory refresh. Cloud credentials are supplied for each refresh,
+not persisted or echoed in validation errors. The same project is required.
+Optimistic revision checks protect concurrent changes; refresh refuses to drop
+existing selections. Aliases survive refresh by device ID. No automatic polling,
+actual Alexa publication or new device control is enabled. Keep SSH-only access.

@@ -35,7 +35,10 @@ def refresh_catalog(provider, project_key, previous=None):
         device["candidate_capabilities"] = candidate_capabilities(
             device["category"], device["function_codes"], device["status_codes"])
         device["eligible_capabilities"] = eligible_capabilities(device)
-        previous_selection = old_devices.get(device["id"], {}).get("selected_capabilities", [])
+        old_device = old_devices.get(device["id"], {})
+        previous_selection = old_device.get("selected_capabilities", [])
+        if old_device.get("alexa_name"):
+            device["alexa_name"] = old_device["alexa_name"]
         # Never grant new permissions on refresh; drop stale capabilities.
         device["selected_capabilities"] = [
             c for c in previous_selection if c in device["eligible_capabilities"]]

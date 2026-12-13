@@ -21,6 +21,11 @@ main{max-width:1248px;margin:auto;padding:28px 24px 48px}h1{font-size:30px;margi
 form{margin-top:auto;border-top:1px solid var(--line);padding-top:12px}label{display:flex;align-items:center;gap:9px;margin:8px 0}input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px}
 button{border:0;border-radius:7px;background:var(--accent);color:white;padding:9px 14px;cursor:pointer;font:inherit;font-weight:600;margin-top:8px}button:hover{background:#12565c}button:focus-visible,input:focus-visible{outline:3px solid #87cbd1;outline-offset:3px}
 footer{font-size:12px;color:var(--muted);margin-top:24px}@media(max-width:500px){header{padding:16px}main{padding:20px 14px}h1{font-size:25px}}
+ .filters{display:flex;flex-wrap:wrap;gap:12px;align-items:end;background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0 20px}
+.filters label,.sync label,.alias{display:flex;flex-direction:column;align-items:stretch;gap:5px;font-size:13px;font-weight:600;margin:0}
+input[type=text],input[type=password],select{font:inherit;border:1px solid #c9d4df;border-radius:6px;padding:8px;max-width:100%;background:#fff;color:var(--ink)}
+.filters label:first-child{flex:1;min-width:170px}.filters button,.sync button{margin:0}.filters a{padding:9px;color:var(--accent)}
+.sync{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px;margin:20px 0}.sync summary{cursor:pointer;font-weight:600}.sync form{display:flex;gap:12px;flex-wrap:wrap;align-items:end;margin-top:12px}.sync p{margin:12px 0 0}.alias{margin:10px 0}
 </style>
 </head>
 <body>
@@ -35,19 +40,43 @@ footer{font-size:12px;color:var(--muted);margin-top:24px}@media(max-width:500px)
 <div class="metric"><strong>{{ catalog.selected_devices }}</strong><span>Seleccionados</span></div>
 <div class="metric"><strong>{{ catalog.count - catalog.selected_devices }}</strong><span>No seleccionados</span></div>
 </div>
+{% if refreshed %}<div class="notice">Catálogo sincronizado correctamente.</div>{% endif %}
+<details class="sync">
+<summary>Sincronizar con Tuya Cloud</summary>
+<p class="muted">Consulta manual del proyecto existente. Las credenciales se usan solo durante la petición y no se guardan.</p>
+<form action="/catalog/sync" method="post" autocomplete="off">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="revision" value="{{ catalog.revision }}">
+<label>Centro de datos<select name="region"><option value="central-europe">Europa Central</option><option value="western-europe">Europa Occidental</option></select></label>
+<label>Access ID<input type="password" name="client_id" required maxlength="256" autocomplete="off"></label>
+<label>Access Secret<input type="password" name="client_secret" required maxlength="256" autocomplete="off"></label>
+<button type="submit">Sincronizar inventario</button>
+</form>
+</details>
 <h2>Inventario y selección</h2>
+{% set category_names = {"wk":"Termostato","cz":"Enchufe","kg":"Interruptor","pc":"Regleta","mcs":"Sensor de apertura","wg2":"Gateway / alarma","wnykq":"Mando universal","qt":"Otros / IR"} %}
+{% set spec_names = {"complete":"Completa","partial":"Parcial","unavailable":"No disponible"} %}
+<form method="get" action="/" class="filters">
+<label>Buscar<input type="text" name="q" value="{{ filters.q }}" placeholder="Nombre o producto" maxlength="128"></label>
+<label>Tipo<select name="category"><option value="">Todos</option>{% for c in categories %}<option value="{{ c }}"{% if filters.category == c %} selected{% endif %}>{{ category_names.get(c,c) }}</option>{% endfor %}</select></label>
+<label>Disponibilidad<select name="availability"><option value="">Todas</option>{% for val, label in [("online","Online"),("offline","Offline"),("unknown","Desconocida")] %}<option value="{{ val }}"{% if filters.availability == val %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<label>Selección<select name="selection"><option value="">Todos</option>{% for val,label in [("eligible","Seleccionables"),("selected","Seleccionados"),("unselected","No seleccionados")] %}<option value="{{ val }}"{% if filters.selection == val %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<button type="submit">Filtrar</button><a href="/">Limpiar</a>
+</form>
+<p class="muted">Mostrando {{ devices|length }} de {{ catalog.count }} dispositivos.</p>
 {% set labels = {"target_temperature": "Temperatura objetivo", "ambient_temperature": "Temperatura ambiente", "power": "Encendido y apagado", "contact_sensor": "Sensor de apertura"} %}
 <div class="grid">
-{% for d in catalog.devices %}
+{% for d in devices %}
 <article class="device">
-<div class="row"><div><h3>{{ d.name or "Dispositivo sin nombre" }}</h3><small>{{ d.product_name or "Producto sin nombre" }} · {{ d.category }}</small></div>
+<div class="row"><div><h3>{{ d.name or "Dispositivo sin nombre" }}</h3><small>{{ d.product_name or "Producto sin nombre" }} · {{ category_names.get(d.category, d.category) }}</small></div>
 <span class="badge{% if d.online is sameas true %} online{% endif %}">{% if d.online is sameas true %}Online{% elif d.online is sameas false %}Offline{% else %}Desconocido{% endif %}</span></div>
-<div class="row"><small>Especificación: {{ d.specification_state }}</small>{% if d.selected_capabilities %}<span class="badge selected">Seleccionado</span>{% endif %}</div>
-<div class="tags">{% for cap in d.candidate_capabilities %}<span>{{ labels.get(cap, cap) }}</span>{% else %}<small>Sin capacidades candidatas</small>{% endfor %}</div>
+<div class="row"><small>Especificación: {{ spec_names.get(d.specification_state, d.specification_state) }}</small>{% if d.selected_capabilities %}<span class="badge selected">Seleccionado</span>{% endif %}</div>
+<div class="tags">{% for cap in d.candidate_capabilities %}<span>{% if cap.startswith('power_channel:') %}Canal {{ cap.split(':')[1] }}{% else %}{{ labels.get(cap, cap) }}{% endif %}</span>{% else %}<small>Sin capacidades candidatas</small>{% endfor %}</div>
 {% if d.eligible_capabilities %}
 <form method="post" action="/devices/{{ d.ref }}/selection">
 <input type="hidden" name="csrf_token" value="{{ csrf }}">
 <input type="hidden" name="revision" value="{{ catalog.revision }}">
+<label class="alias">Nombre para Alexa<input type="text" name="alexa_name" maxlength="128" value="{{ d.alexa_name }}" placeholder="{{ d.name or 'Nombre del dispositivo' }}"></label>
 {% for cap in d.eligible_capabilities %}
 <label><input type="checkbox" name="capabilities" value="{{ cap }}"{% if cap in d.selected_capabilities %} checked{% endif %}>{{ labels.get(cap, cap) }}</label>
 {% endfor %}
@@ -57,9 +86,9 @@ footer{font-size:12px;color:var(--muted);margin-top:24px}@media(max-width:500px)
 <p class="muted">No seleccionable en esta versión.</p>
 {% endif %}
 </article>
-{% endfor %}
+{% else %}<p>No hay dispositivos que coincidan con los filtros.</p>{% endfor %}
 </div>
-<footer>Última sincronización (UTC): {{ catalog.synced_at }} · No hay consultas a Tuya desde esta página.</footer>
+<footer>Última sincronización (UTC): {{ catalog.synced_at }} · No hay consultas automáticas a Tuya.</footer>
 </main>
 </body>
 </html>

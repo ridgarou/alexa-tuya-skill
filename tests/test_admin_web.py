@@ -98,3 +98,89 @@ class AdminTests(unittest.TestCase):
                          headers={"Host": "untrusted.example"}).status_code, 400)
         with self.assertRaises(RuntimeError):
             create_app(self.store.path, "short")
+
+
+    def test_filters(self):
+        response = self.client.get("/", auth=self.auth, params={"category": "wk"})
+        self.assertIn("Synthetic thermostat", response.text)
+        self.assertNotIn("Synthetic plug", response.text)
+
+    def test_alias_roundtrip(self):
+        view = self.view()
+        url = "/devices/" + view["devices"][0]["ref"] + "/selection"
+        response = self.client.post(url, auth=self.auth, data={
+            "revision": view["revision"], "csrf_token": view["csrf_token"],
+            "alexa_name": "Living room", "capabilities": "target_temperature"},
+            follow_redirects=False)
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(self.view()["devices"][0]["effective_alexa_name"], "Living room")
+        view = self.view()
+        response = self.client.post(url, auth=self.auth, data={
+            "revision": view["revision"], "csrf_token": view["csrf_token"],
+            "alexa_name": "", "capabilities": "target_temperature"},
+            follow_redirects=False)
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(self.view()["devices"][0]["alexa_name"], "")
+
+    def test_alias_invalid(self):
+        view = self.view()
+        response = self.client.put(
+            "/api/admin/devices/" + view["devices"][0]["ref"] + "/selection",
+            auth=self.auth, json={"revision": view["revision"],
+                                  "capabilities": [], "alexa_name": "bad\\nname".replace("\\n", "\n")},
+            headers={"X-CSRF-Token": view["csrf_token"]})
+        self.assertEqual(response.status_code, 422)
+
+    def test_sync_mismatch_does_not_contact_cloud(self):
+        view = self.view()
+        response = self.client.post("/catalog/sync", auth=self.auth, data={
+            "revision": view["revision"], "csrf_token": view["csrf_token"],
+            "region": "central-europe", "client_id": "wrong", "client_secret": "synthetic"})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.view()["revision"], view["revision"])
+
+    def test_sync_preserves_selection_and_alias(self):
+        import hashlib
+        data = self.store.load()
+        data["project_key"] = hashlib.sha256(b"central-europe:fake-id").hexdigest()
+        data["devices"][0]["selected_capabilities"] = ["target_temperature"]
+        data["devices"][0]["alexa_name"] = "Living room"
+        self.store.save(data)
+        class Provider:
+            def __init__(self, *args):
+                pass
+            def list_devices(self):
+                return [dict(id="fake-thermostat", name="New name", product_name="Synthetic",
+                             category="wk", online=True, subdevice=True)]
+            def specification(self, device_id):
+                return {"functions": [{"code": "temp_set"}],
+                        "status": [{"code": "temp_set"}]}
+        self.client = TestClient(create_app(self.store.path, PASSWORD, provider_factory=Provider),
+                                 base_url="http://localhost")
+        view = self.view()
+        form = {"revision": view["revision"], "csrf_token": view["csrf_token"],
+                "region": "central-europe", "client_id": "fake-id", "client_secret": "DO_NOT_STORE"}
+        response = self.client.post("/catalog/sync", auth=self.auth, data=form, follow_redirects=False)
+        self.assertEqual(response.status_code, 303)
+        saved = self.store.load()
+        self.assertEqual(saved["devices"][0]["selected_capabilities"], ["target_temperature"])
+        self.assertEqual(saved["devices"][0]["alexa_name"], "Living room")
+        self.assertNotIn("DO_NOT_STORE", self.store.path.read_text())
+        self.assertEqual(self.client.post("/catalog/sync", auth=self.auth, data=form).status_code, 409)
+        class EmptyProvider(Provider):
+            def list_devices(self):
+                return []
+        self.client = TestClient(create_app(self.store.path, PASSWORD, provider_factory=EmptyProvider),
+                                 base_url="http://localhost")
+        view = self.view()
+        form.update(revision=view["revision"], csrf_token=view["csrf_token"])
+        self.assertEqual(self.client.post("/catalog/sync", auth=self.auth, data=form).status_code, 409)
+        self.assertEqual(self.view()["selected_devices"], 1)
+
+    def test_sync_validation_does_not_echo_credentials(self):
+        view = self.view()
+        response = self.client.post("/catalog/sync", auth=self.auth, data={
+            "revision": view["revision"], "csrf_token": view["csrf_token"],
+            "client_secret": "DO_NOT_ECHO"})
+        self.assertEqual(response.status_code, 422)
+        self.assertNotIn("DO_NOT_ECHO", response.text)

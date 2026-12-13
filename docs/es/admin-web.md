@@ -2,8 +2,7 @@
 
 Esta primera interfaz permite ver el catálogo existente y seleccionar las
 capacidades de temperatura de un termostato. No publica dispositivos en Alexa,
-no concede permisos de escritura ni llama a Tuya. No hay sincronización desde
-la interfaz todavía; usar catalog_cli sync para actualizar el catálogo.
+no concede permisos de escritura ni llama a Tuya. La versión inicial requiere catalog_cli sync; la versión v2 permite sincronizar desde la interfaz.
 
 Desde la raíz del repositorio y en la rama feature/admin-web:
 
@@ -43,3 +42,15 @@ Esta no es una configuración de producción: falta OAuth/OIDC, HTTPS público,
 gestión de credenciales, auditoría y despliegue AWS. Se conserva JSON por ahora
 para no migrar el catálogo validado. No habilitar el servicio permanentemente
 hasta revisar su configuración y seguridad.
+
+## Administración v2
+
+La rama feature/admin-web-v2 añade búsqueda, filtros, alias para Alexa y una
+sincronización manual desde la interfaz, usando las credenciales del mismo
+proyecto existente. Las credenciales se introducen cada vez, no se guardan ni
+se devuelven en errores de validación. No hay polling. La revisión del catálogo
+se comprueba antes y después de consultar Tuya; si la actualización eliminaría
+alguna selección existente, se rechaza sin modificar el fichero. El alias se
+conserva por ID y se puede borrar dejando el campo vacío. No hay migración de
+esquema ni cambios de permisos Tuya. Las selecciones siguen siendo intenciones,
+no autorización de control. Mantener el acceso exclusivo por túnel SSH.

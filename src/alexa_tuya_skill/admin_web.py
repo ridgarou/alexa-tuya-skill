@@ -25,6 +25,7 @@ from .alexa_state import preview_state, resolve_endpoint, EndpointUnavailable
 from .alexa_control import control_endpoint, prepare_temperature_command, OPERATIONS
 from .command_execution import execute_temperature, RequestConflict
 from .cloud_api import decimal_temperature
+from .cloud_runtime import CloudRuntime
 from .cloud_credentials import CloudCredentials, CredentialVault
 from cryptography.exceptions import InvalidTag
 
@@ -54,6 +55,18 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
     vault = CredentialVault(Path(path).with_name("cloud-credentials.json"), credential_key) if credential_key else None
     csrf = hmac.new(password.encode(), b"alexa-tuya-admin-csrf-v1",
                     hashlib.sha256).hexdigest()
+    runtime = CloudRuntime()
+
+    def make_provider(credentials, *, allowed_write_devices=(), fresh=False, cache_specifications=False):
+        if provider_factory is CloudApiProvider:
+            return CloudApiProvider(credentials.client_id, credentials.client_secret, credentials.region,
+                                    allowed_write_devices=allowed_write_devices, runtime=runtime,
+                                    share_token=not fresh, cache_specifications=cache_specifications)
+        if allowed_write_devices:
+            return provider_factory(credentials.client_id, credentials.client_secret, credentials.region,
+                                    allowed_write_devices=allowed_write_devices)
+        return provider_factory(credentials.client_id, credentials.client_secret, credentials.region)
+
     app = FastAPI(title="Alexa Tuya Skill Admin", docs_url=None,
                   redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
@@ -222,7 +235,7 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
                 if record is None:
                     raise HTTPException(409, "No saved Cloud credentials")
                 credentials = vault.decrypt(record, catalog["project_key"])
-            provider = provider_factory(credentials.client_id, credentials.client_secret, credentials.region)
+            provider = make_provider(credentials, cache_specifications=True)
             result = preview_state(catalog, endpoint, provider)
             with store.locked():
                 if catalog_revision(store.load()) != revision or vault.load_record() != record:
@@ -262,7 +275,7 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
                 if record is None:
                     raise HTTPException(409, "No saved Cloud credentials")
                 credentials = vault.decrypt(record, catalog["project_key"])
-            provider = provider_factory(credentials.client_id, credentials.client_secret, credentials.region)
+            provider = make_provider(credentials)
             result = prepare_temperature_command(catalog, endpoint, operation, payload, provider)
             with store.locked():
                 if catalog_revision(store.load()) != revision or vault.load_record() != record:
@@ -310,8 +323,7 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
                 if record is None:
                     raise HTTPException(409, "No saved Cloud credentials")
                 credentials = vault.decrypt(record, catalog["project_key"])
-                provider = provider_factory(credentials.client_id, credentials.client_secret,
-                                            credentials.region, allowed_write_devices={device["id"]})
+                provider = make_provider(credentials, allowed_write_devices={device["id"]})
                 journal = SessionStore(Path(path).with_name("command-journal.json"))
                 return execute_temperature(catalog, endpoint, operation, payload, request_id,
                                            provider, journal, confirmed=True)
@@ -327,6 +339,10 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
             raise HTTPException(502, str(exc)) from None
         except (InvalidTag, OSError, RuntimeError, TypeError, AttributeError):
             raise HTTPException(503, "Execution unavailable or result unknown; inspect device before any new request") from None
+
+    @app.get("/api/admin/cloud/metrics", dependencies=[Depends(authenticate)])
+    def cloud_metrics():
+        return runtime.snapshot()
 
     @app.get("/api/admin/catalog", dependencies=[Depends(authenticate)])
     def get_catalog():
@@ -369,7 +385,7 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
                         raise HTTPException(409, "Saved credentials cannot be decrypted; configure again") from None
                 if previous["project_key"] != credentials.project_key:
                     raise HTTPException(409, "Cloud project does not match the existing catalog")
-            provider = provider_factory(credentials.client_id, credentials.client_secret, credentials.region)
+            provider = make_provider(credentials, fresh=not use_saved)
             refreshed = refresh_catalog(provider, credentials.project_key, previous)
             ensure_selections_preserved(previous, refreshed)
             with store.locked():
@@ -381,6 +397,7 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
                 store.save(refreshed)
                 if remember:
                     vault.save(credentials, previous["project_key"])
+                runtime.clear(tokens=not use_saved)
             return RedirectResponse("/?refreshed=1", status_code=303)
         except StaleCatalogError:
             raise HTTPException(409, "Catalog or credentials changed, or a selection would be lost; reload and review")
@@ -417,6 +434,7 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
                 if catalog_revision(store.load()) != revision:
                     raise StaleCatalogError()
                 vault.delete()
+                runtime.clear()
             return RedirectResponse("/", status_code=303)
         except StaleCatalogError:
             raise HTTPException(409, "Catalog changed; reload before deleting credentials") from None

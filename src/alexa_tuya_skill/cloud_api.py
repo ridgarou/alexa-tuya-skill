@@ -65,10 +65,11 @@ def https_post(host, path, headers, body):
 
 
 class CloudApiProvider:
-    """One short-lived client; access token is cached in memory only."""
+    """Request-scoped client with optional bounded process-local runtime."""
 
     def __init__(self, client_id, secret, region, transport=https_get, *,
-                 post_transport=https_post, allowed_write_devices=()):
+                 post_transport=https_post, allowed_write_devices=(), runtime=None,
+                 share_token=True, cache_specifications=False):
         if not client_id or not secret:
             raise ValueError("Cloud project credentials required")
         self._client_id = client_id
@@ -79,13 +80,23 @@ class CloudApiProvider:
         self._allowed_write_devices = frozenset(allowed_write_devices)
         self._token = ""
         self._expires = 0
+        self._runtime = runtime
+        self._share_token = share_token
+        # Never cache metadata in a provider with any write permissions.
+        self._cache_specifications = cache_specifications and not self._allowed_write_devices
+        self._cache_key = hashlib.sha256(json.dumps(
+            [region, client_id, secret], separators=(",", ":")).encode()).hexdigest()
 
     def _get(self, path, token=""):
         headers = signed_headers(self._client_id, self._secret, path,
                                  str(time.time_ns() // 1_000_000),
                                  uuid.uuid4().hex, token)
-        response = self._transport(self._host, path, headers)
-        return self._result(response)
+        def call():
+            return self._result(self._transport(self._host, path, headers))
+        if self._runtime is None:
+            return call()
+        kind = "token" if path == "/v1.0/token?grant_type=1" else "get"
+        return self._runtime.measure(kind, call)
 
     @staticmethod
     def _result(response):
@@ -94,22 +105,51 @@ class CloudApiProvider:
                                 else None)
         return response["result"]
 
+    def _fetch_token(self):
+        result = self._get("/v1.0/token?grant_type=1")
+        token, lifetime = result["access_token"], result["expire_time"]
+        if not isinstance(token, str) or not token or type(lifetime) is not int or lifetime <= 0:
+            raise ValueError("Invalid token response")
+        return token, lifetime
+
     def _access_token(self):
+        if self._runtime is not None and self._share_token:
+            return self._runtime.token(self._cache_key, self._fetch_token)
         if not self._token or time.monotonic() >= self._expires:
             started = time.monotonic()
-            result = self._get("/v1.0/token?grant_type=1")
-            token, lifetime = result["access_token"], result["expire_time"]
-            if not isinstance(token, str) or not token or type(lifetime) is not int or lifetime <= 0:
-                raise ValueError("Invalid token response")
-            self._token = token
+            self._token, lifetime = self._fetch_token()
             self._expires = started + max(0, lifetime - 60)
         return self._token
+
+    def _invalidate_token(self, token):
+        if self._token == token:
+            self._token = ""
+            self._expires = 0
+        if self._runtime is not None:
+            self._runtime.invalidate_token(self._cache_key, token)
+
+    def _authorized_get(self, path):
+        token = self._access_token()
+        try:
+            return self._get(path, token)
+        except CloudApiError as exc:
+            if self._runtime is None or exc.code not in (1010, 1011, 1012):
+                raise
+            self._invalidate_token(token)
+            # Exactly one retry on an explicit token error, for GET only.
+            token = self._access_token()
+            try:
+                return self._get(path, token)
+            except CloudApiError as retry_error:
+                if retry_error.code in (1010, 1011, 1012):
+                    self._invalidate_token(token)
+                raise
 
     def _device_get(self, device_id, suffix):
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", device_id):
             raise ValueError("Invalid device ID")
         path = f"/v1.0/iot-03/devices/{device_id}/{suffix}"
-        return self._get(path, self._access_token())
+        return self._authorized_get(path)
 
     def list_devices(self):
         """Read all project devices; return only explicit non-secret fields."""
@@ -122,7 +162,7 @@ class CloudApiProvider:
             if cursor is not None:
                 params["last_id"] = cursor
             path = "/v2.0/cloud/thing/device?" + urlencode(sorted(params.items()))
-            page = self._get(path, self._access_token())
+            page = self._authorized_get(path)
             if not isinstance(page, list) or len(page) > page_size:
                 raise ValueError("Unexpected device list response")
             for item in page:
@@ -146,6 +186,9 @@ class CloudApiProvider:
         raise RuntimeError("Inventory page limit exceeded")
 
     def specification(self, device_id):
+        if self._runtime is not None and self._cache_specifications:
+            return self._runtime.specification(self._cache_key, device_id,
+                lambda: self._device_get(device_id, "specification"))
         return self._device_get(device_id, "specification")
 
     def status(self, device_id):
@@ -169,13 +212,21 @@ class CloudApiProvider:
         path = f"/v1.0/iot-03/devices/{device_id}/commands"
         body = json.dumps({"commands": [{"code": "temp_set", "value": raw}]},
                           separators=(",", ":")).encode("utf-8")
+        token = self._access_token()
         headers = signed_headers(self._client_id, self._secret, path,
                                  str(time.time_ns() // 1_000_000),
-                                 uuid.uuid4().hex, self._access_token(),
+                                 uuid.uuid4().hex, token,
                                  method="POST", body=body)
         headers["Content-Type"] = "application/json"
         # Never retry a write automatically: a timeout does not imply failure.
-        result = self._result(self._post_transport(self._host, path, headers, body))
+        def call():
+            return self._result(self._post_transport(self._host, path, headers, body))
+        try:
+            result = self._runtime.measure("post", call) if self._runtime is not None else call()
+        except CloudApiError as exc:
+            if exc.code in (1010, 1011, 1012):
+                self._invalidate_token(token)
+            raise
         if result is not True:
             raise RuntimeError("Tuya did not acknowledge command")
         return True

@@ -1,0 +1,21 @@
+# Explicit opt-in local administration. Combine with compose.yml.
+services:
+  admin:
+    build:
+      context: ../..
+      dockerfile: deployment/docker/Dockerfile.admin
+    environment:
+      ALEXA_TUYA_ADMIN_PASSWORD: ${ALEXA_TUYA_ADMIN_PASSWORD:?Set a private admin password}
+    ports:
+      - "127.0.0.1:18765:8000"
+    volumes:
+      - tuya-session:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    restart: "no"

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alexa Tuya Skill | Dispositivos</title>
+<style>
+:root{color-scheme:light;--ink:#17263b;--muted:#58677b;--line:#dce4ee;--accent:#176b73;--bg:#f4f7fa}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+header{background:#14263c;color:#fff;padding:22px max(24px,calc((100vw - 1200px)/2));display:flex;align-items:center;justify-content:space-between;gap:16px}
+header strong{font-size:20px}header span{font-size:12px;color:#b9d1db;text-transform:uppercase;letter-spacing:1px}
+main{max-width:1248px;margin:auto;padding:28px 24px 48px}h1{font-size:30px;margin:0 0 8px}h2{font-size:19px;margin:0 0 14px}p{margin:0 0 16px}.muted{color:var(--muted)}
+.notice{background:#e5f2f2;border:1px solid #b5d8d8;border-radius:10px;padding:14px 18px;margin:18px 0}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px;margin:24px 0}
+.metric,.device{background:white;border:1px solid var(--line);border-radius:12px;padding:18px}
+.metric strong{display:block;font-size:29px;line-height:1.2}.metric span{color:var(--muted);font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:14px}
+.device{display:flex;flex-direction:column;gap:12px}.row{display:flex;align-items:start;justify-content:space-between;gap:10px}.device h3{margin:0;font-size:17px;overflow-wrap:anywhere}.device small{display:block;color:var(--muted);overflow-wrap:anywhere}
+.badge{white-space:nowrap;border-radius:100px;padding:4px 9px;font-size:12px;background:#edf0f4;color:#566578}.online{background:#dcf4e8;color:#176544}.selected{background:#dceff0;color:#145c63}
+.tags{display:flex;gap:6px;flex-wrap:wrap}.tags span{font-size:12px;border:1px solid var(--line);border-radius:5px;padding:3px 7px;overflow-wrap:anywhere}
+form{margin-top:auto;border-top:1px solid var(--line);padding-top:12px}label{display:flex;align-items:center;gap:9px;margin:8px 0}input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px}
+button{border:0;border-radius:7px;background:var(--accent);color:white;padding:9px 14px;cursor:pointer;font:inherit;font-weight:600;margin-top:8px}button:hover{background:#12565c}button:focus-visible,input:focus-visible{outline:3px solid #87cbd1;outline-offset:3px}
+footer{font-size:12px;color:var(--muted);margin-top:24px}@media(max-width:500px){header{padding:16px}main{padding:20px 14px}h1{font-size:25px}}
+</style>
+</head>
+<body>
+<header><strong>Alexa Tuya Skill</strong><span>Administración privada</span></header>
+<main>
+<h1>Dispositivos</h1>
+<p class="muted">Selecciona qué capacidades quieres preparar para Alexa. El inventario se lee del catálogo local.</p>
+<div class="notice"><strong>Modo de preparación:</strong> guardar una selección no publica dispositivos en Alexa ni permite enviar órdenes a Tuya. El estado mostrado corresponde a la última sincronización.</div>
+<div class="metrics">
+<div class="metric"><strong>{{ catalog.count }}</strong><span>Descubiertos</span></div>
+<div class="metric"><strong>{{ catalog.online_count }}</strong><span>Online en catálogo</span></div>
+<div class="metric"><strong>{{ catalog.selected_devices }}</strong><span>Seleccionados</span></div>
+<div class="metric"><strong>{{ catalog.count - catalog.selected_devices }}</strong><span>No seleccionados</span></div>
+</div>
+<h2>Inventario y selección</h2>
+{% set labels = {"target_temperature": "Temperatura objetivo", "ambient_temperature": "Temperatura ambiente", "power": "Encendido y apagado", "contact_sensor": "Sensor de apertura"} %}
+<div class="grid">
+{% for d in catalog.devices %}
+<article class="device">
+<div class="row"><div><h3>{{ d.name or "Dispositivo sin nombre" }}</h3><small>{{ d.product_name or "Producto sin nombre" }} · {{ d.category }}</small></div>
+<span class="badge{% if d.online is sameas true %} online{% endif %}">{% if d.online is sameas true %}Online{% elif d.online is sameas false %}Offline{% else %}Desconocido{% endif %}</span></div>
+<div class="row"><small>Especificación: {{ d.specification_state }}</small>{% if d.selected_capabilities %}<span class="badge selected">Seleccionado</span>{% endif %}</div>
+<div class="tags">{% for cap in d.candidate_capabilities %}<span>{{ labels.get(cap, cap) }}</span>{% else %}<small>Sin capacidades candidatas</small>{% endfor %}</div>
+{% if d.eligible_capabilities %}
+<form method="post" action="/devices/{{ d.ref }}/selection">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="revision" value="{{ catalog.revision }}">
+{% for cap in d.eligible_capabilities %}
+<label><input type="checkbox" name="capabilities" value="{{ cap }}"{% if cap in d.selected_capabilities %} checked{% endif %}>{{ labels.get(cap, cap) }}</label>
+{% endfor %}
+<button type="submit">Guardar selección</button>
+</form>
+{% else %}
+<p class="muted">No seleccionable en esta versión.</p>
+{% endif %}
+</article>
+{% endfor %}
+</div>
+<footer>Última sincronización (UTC): {{ catalog.synced_at }} · No hay consultas a Tuya desde esta página.</footer>
+</main>
+</body>
+</html>

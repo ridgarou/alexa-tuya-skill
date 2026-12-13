@@ -43,3 +43,16 @@ A failed credential save may leave the catalog refreshed. Saved credentials
 are opt-in, used only for manual sync, never echoed in the API or stored as
 tokens. No device control, Alexa publication, polling or AWS services are added.
 The future AWS secret adapter is not implemented. Keep SSH-only access.
+
+## Administration v4: per-device policy
+
+Selections and write authorization are separate. Existing catalogs default to
+no write permissions or explicit blocks. A selected thermostat setpoint can
+receive an explicit local control policy with integer limits within 5–30 C.
+Blocking clears selection and write policy, persists by ID across disappearance,
+and requires explicit unblocking without restoring permissions. Removing the
+setpoint selection revokes control. No actual Alexa or Tuya writes occur.
+The local authorize_setpoint function is intended for future directive handling;
+it does not restrict independent Tuya clients or the experimental write probe.
+Future handlers must enforce it, check live device metadata and availability,
+authentication and concurrency. Keep SSH-only access.

@@ -265,3 +265,91 @@ class AdminTests(unittest.TestCase):
             "remember": "true"})
         self.assertEqual(response.status_code, 503)
         self.assertFalse(self.store.path.with_name("cloud-credentials.json").exists())
+
+
+    def policy(self, view, index=0, **kwargs):
+        payload = {"revision": view["revision"], "blocked": False, "allow_write": False,
+                   "min_c": 10, "max_c": 28, **kwargs}
+        return self.client.put("/api/admin/devices/" + view["devices"][index]["ref"] + "/policy",
+                               auth=self.auth, json=payload,
+                               headers={"X-CSRF-Token": view["csrf_token"]})
+
+    def test_write_default_denied_and_explicit_limits(self):
+        from alexa_tuya_skill.device_catalog import authorize_setpoint
+        view = self.view()
+        self.assertEqual(self.policy(view, allow_write=True).status_code, 422)
+        self.assertEqual(self.put(view, ["target_temperature"]).status_code, 200)
+        with self.assertRaises(PermissionError):
+            authorize_setpoint(self.store.load(), "fake-thermostat", 20)
+        view = self.view()
+        self.assertEqual(self.policy(view, allow_write=True, min_c=25, max_c=10).status_code, 422)
+        self.assertEqual(self.policy(view, allow_write=True, min_c=0).status_code, 422)
+        self.assertEqual(self.policy(view, allow_write=True).status_code, 200)
+        self.assertEqual(authorize_setpoint(self.store.load(), "fake-thermostat", 20), 20)
+        with self.assertRaises(ValueError):
+            authorize_setpoint(self.store.load(), "fake-thermostat", 29)
+        self.assertEqual(self.put(self.view(), []).status_code, 200)
+        with self.assertRaises(PermissionError):
+            authorize_setpoint(self.store.load(), "fake-thermostat", 20)
+
+    def test_block_clears_and_unblock_does_not_restore(self):
+        self.assertEqual(self.put(self.view(), ["target_temperature"]).status_code, 200)
+        self.assertEqual(self.policy(self.view(), allow_write=True).status_code, 200)
+        self.assertEqual(self.policy(self.view(), blocked=True).status_code, 200)
+        view = self.view()
+        self.assertEqual(view["selected_devices"], 0)
+        self.assertEqual(view["write_enabled_devices"], 0)
+        self.assertTrue(view["devices"][0]["blocked"])
+        self.assertEqual(self.put(view, ["target_temperature"]).status_code, 422)
+        self.assertEqual(self.policy(view, blocked=False).status_code, 200)
+        self.assertEqual(self.view()["selected_devices"], 0)
+
+    def test_block_survives_disappearance_and_refresh(self):
+        from alexa_tuya_skill.device_catalog import refresh_catalog
+        self.assertEqual(self.policy(self.view(), index=1, blocked=True).status_code, 200)
+        class Provider:
+            items = []
+            def list_devices(self):
+                return self.items
+            def specification(self, device_id):
+                return {"functions": [{"code": "switch_1"}],
+                        "status": [{"code": "switch_1"}]}
+        provider = Provider()
+        before = self.store.load()
+        empty = refresh_catalog(provider, before["project_key"], before)
+        self.assertEqual(empty["blocked_ids"], ["fake-plug"])
+        provider.items = [dict(id="fake-plug", name="New plug", category="cz", online=True,
+                               subdevice=False, product_name="Synthetic")]
+        back = refresh_catalog(provider, before["project_key"], empty)
+        self.assertTrue(back["devices"][0]["blocked"])
+        self.assertEqual(back["devices"][0]["selected_capabilities"], [])
+
+    def test_policy_security_and_stale_revision(self):
+        view = self.view()
+        path = "/api/admin/devices/" + view["devices"][1]["ref"] + "/policy"
+        payload = {"revision": view["revision"], "blocked": True, "allow_write": False}
+        self.assertEqual(self.client.put(path, json=payload).status_code, 401)
+        self.assertEqual(self.client.put(path, auth=self.auth, json=payload).status_code, 403)
+        self.assertEqual(self.policy(view, index=1, blocked=True).status_code, 200)
+        self.assertEqual(self.policy(view, index=1, blocked=False).status_code, 409)
+
+    def test_policy_form(self):
+        self.assertEqual(self.put(self.view(), ["target_temperature"]).status_code, 200)
+        view = self.view()
+        url = "/devices/" + view["devices"][0]["ref"] + "/policy"
+        response = self.client.post(url, auth=self.auth, data={
+            "revision": view["revision"], "csrf_token": view["csrf_token"],
+            "allow_write": "true", "min_c": "12", "max_c": "25"}, follow_redirects=False)
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(self.view()["devices"][0]["temperature_policy"], {"min_c": 12, "max_c": 25})
+
+    def test_cli_clear_revokes_and_offline_denies(self):
+        from alexa_tuya_skill.device_catalog import authorize_setpoint, clear_selection
+        self.assertEqual(self.put(self.view(), ["target_temperature"]).status_code, 200)
+        self.assertEqual(self.policy(self.view(), allow_write=True).status_code, 200)
+        data = self.store.load()
+        data["devices"][0]["online"] = False
+        with self.assertRaises(PermissionError):
+            authorize_setpoint(data, "fake-thermostat", 20)
+        clear_selection(data, 1)
+        self.assertNotIn("temperature_policy", data["devices"][0])

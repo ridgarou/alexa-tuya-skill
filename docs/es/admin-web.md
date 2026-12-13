@@ -84,3 +84,24 @@ haberse actualizado. No se almacenan tokens ni se hace polling.
 Mantener el acceso exclusivo por SSH. AWS requerirá su propio adaptador de
 secretos y permisos IAM; todavía no está implementado. No se habilita el control
 de dispositivos ni Alexa con este cambio.
+
+## Administración v4: política por dispositivo
+
+La rama feature/admin-web-v4 añade una política local independiente de la
+selección. Por defecto todos los dispositivos carecen de permiso de escritura.
+Seleccionar temperatura objetivo no autoriza cambios: hay que habilitar
+explícitamente el control futuro y configurar límites enteros dentro de 5–30 °C
+(rango conservador de aplicación; se comprobará también la especificación real).
+El bloqueo explícito borra las selecciones y permisos; permanece por ID aunque
+el dispositivo desaparezca temporalmente del inventario. Desbloquear no restaura
+permisos. Desmarcar temperatura objetivo revoca el control. Los catálogos
+anteriores se interpretan sin permisos de escritura ni bloqueos iniciales.
+
+En el dispositivo crítico que alimenta el servidor, marcar Bloquear publicación
+y control y guardar. No cambiar permisos en Tuya. Para el termostato seleccionado,
+habilitar control futuro solo si se desea, con límites adecuados. No se envían
+órdenes ni se publica en Alexa todavía. La función authorize_setpoint es una
+validación local para la futura integración, no una barrera contra clientes
+externos de Tuya ni contra la herramienta experimental de escritura. El futuro
+handler deberá aplicarla a cada orden, verificar autorización, disponibilidad
+actual y metadatos reales, y controlar concurrencia. Mantener acceso por SSH.

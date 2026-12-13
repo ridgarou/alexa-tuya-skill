@@ -16,7 +16,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .admin_catalog import (StaleCatalogError, admin_view, replace_selection,
                             filter_devices, revision as catalog_revision,
-                            ensure_selections_preserved)
+                            ensure_selections_preserved, replace_policy)
 from .device_catalog import refresh_catalog
 from .cloud_api import CloudApiProvider, CloudApiError, HOSTS
 from .session import SessionStore
@@ -28,6 +28,14 @@ class Selection(BaseModel):
     revision: str = Field(min_length=64, max_length=64)
     capabilities: list[str] = Field(max_length=2)
     alexa_name: str | None = Field(default=None, max_length=128)
+
+
+class DevicePolicy(BaseModel):
+    revision: str = Field(min_length=64, max_length=64)
+    blocked: bool
+    allow_write: bool
+    min_c: int = 10
+    max_c: int = 28
 
 
 def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiProvider, credential_key=None):
@@ -123,6 +131,42 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
             raise HTTPException(422, "Invalid capability selection")
         except (OSError, TypeError):
             raise HTTPException(503, "Catalog unavailable")
+
+    def update_policy(device_ref, expected_revision, blocked, allow_write, min_c, max_c):
+        try:
+            store = SessionStore(path)
+            with store.locked():
+                catalog = store.load()
+                view = replace_policy(catalog, device_ref, expected_revision, blocked=blocked,
+                                      allow_write=allow_write, min_c=min_c, max_c=max_c)
+                store.save(catalog)
+                return view
+        except StaleCatalogError:
+            raise HTTPException(409, "Catalog changed; reload before saving") from None
+        except KeyError:
+            raise HTTPException(404, "Device or catalog field not found") from None
+        except ValueError:
+            raise HTTPException(422, "Invalid device policy") from None
+        except (OSError, TypeError):
+            raise HTTPException(503, "Catalog unavailable") from None
+
+    @app.put("/api/admin/devices/{device_ref}/policy", dependencies=[Depends(authenticate)])
+    def put_policy(device_ref: str, policy: DevicePolicy,
+                   x_csrf_token: Annotated[str, Header()] = ""):
+        check_csrf(x_csrf_token)
+        return update_policy(device_ref, policy.revision, policy.blocked,
+                             policy.allow_write, policy.min_c, policy.max_c)
+
+    @app.post("/devices/{device_ref}/policy", dependencies=[Depends(authenticate)])
+    def form_policy(device_ref: str, revision: Annotated[str, Form()],
+                    csrf_token: Annotated[str, Form()],
+                    blocked: Annotated[bool, Form()] = False,
+                    allow_write: Annotated[bool, Form()] = False,
+                    min_c: Annotated[int, Form()] = 10,
+                    max_c: Annotated[int, Form()] = 28):
+        check_csrf(csrf_token)
+        update_policy(device_ref, revision, blocked, allow_write, min_c, max_c)
+        return RedirectResponse("/", status_code=303)
 
     @app.get("/", response_class=HTMLResponse, dependencies=[Depends(authenticate)])
     def home(request: Request, q: str = "", category: str = "",

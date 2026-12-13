@@ -3,7 +3,7 @@ import hashlib
 import json
 import unicodedata
 
-from .device_catalog import eligible_capabilities, validate_catalog
+from .device_catalog import eligible_capabilities, validate_catalog, configure_policy
 
 
 class StaleCatalogError(RuntimeError):
@@ -33,6 +33,8 @@ def admin_view(catalog):
         entry["eligible_capabilities"] = eligible_capabilities(device)
         entry["alexa_name"] = device.get("alexa_name", "")
         entry["effective_alexa_name"] = entry["alexa_name"] or device["name"]
+        entry["blocked"] = device.get("blocked", False)
+        entry["temperature_policy"] = device.get("temperature_policy")
         entry["ref"] = reference(catalog, device)
         devices.append(entry)
     return {
@@ -41,6 +43,8 @@ def admin_view(catalog):
         "count": len(devices),
         "online_count": sum(d["online"] is True for d in devices),
         "selected_devices": sum(bool(d["selected_capabilities"]) for d in devices),
+        "blocked_devices": sum(d["blocked"] for d in devices),
+        "write_enabled_devices": sum(d["temperature_policy"] is not None for d in devices),
         "devices": devices,
     }
 
@@ -65,6 +69,8 @@ def replace_selection(catalog, device_ref, capabilities, expected_revision, *, a
         else:
             device.pop("alexa_name", None)
     device["selected_capabilities"] = sorted(capabilities)
+    if "target_temperature" not in capabilities:
+        device.pop("temperature_policy", None)
     return admin_view(catalog)
 
 
@@ -90,3 +96,15 @@ def ensure_selections_preserved(previous, updated):
     if any(not set(d["selected_capabilities"]) <= new.get(d["id"], set())
            for d in previous["devices"]):
         raise StaleCatalogError("Refresh would remove existing selections")
+
+
+def replace_policy(catalog, device_ref, expected_revision, *, blocked, allow_write, min_c=10, max_c=28):
+    validate_catalog(catalog)
+    if revision(catalog) != expected_revision:
+        raise StaleCatalogError("Reload catalog before editing")
+    device = next((d for d in catalog["devices"] if reference(catalog, d) == device_ref), None)
+    if device is None:
+        raise KeyError("Unknown device")
+    configure_policy(catalog, device, blocked=blocked, allow_write=allow_write,
+                     min_c=min_c, max_c=max_c)
+    return admin_view(catalog)

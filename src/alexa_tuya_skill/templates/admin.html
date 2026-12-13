@@ -26,6 +26,7 @@ footer{font-size:12px;color:var(--muted);margin-top:24px}@media(max-width:500px)
 input[type=text],input[type=password],select{font:inherit;border:1px solid #c9d4df;border-radius:6px;padding:8px;max-width:100%;background:#fff;color:var(--ink)}
 .filters label:first-child{flex:1;min-width:170px}.filters button,.sync button{margin:0}.filters a{padding:9px;color:var(--accent)}
 .sync{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px;margin:20px 0}.sync summary{cursor:pointer;font-weight:600}.sync form{display:flex;gap:12px;flex-wrap:wrap;align-items:end;margin-top:12px}.sync p{margin:12px 0 0}.alias{margin:10px 0}
+.policy{border-top:1px solid var(--line);padding-top:12px;margin-top:8px}.policy summary{font-weight:600;cursor:pointer}.policy form{border-top:0}.limits{display:flex;gap:12px;flex-wrap:wrap}.limits label{flex:1;min-width:100px;display:block}.limits input{width:100%;padding:7px;border:1px solid #c9d4df;border-radius:6px;font:inherit}.blocked{background:#f8e4e3;color:#8a2727}
 </style>
 </head>
 <body>
@@ -39,6 +40,8 @@ input[type=text],input[type=password],select{font:inherit;border:1px solid #c9d4
 <div class="metric"><strong>{{ catalog.online_count }}</strong><span>Online en catálogo</span></div>
 <div class="metric"><strong>{{ catalog.selected_devices }}</strong><span>Seleccionados</span></div>
 <div class="metric"><strong>{{ catalog.count - catalog.selected_devices }}</strong><span>No seleccionados</span></div>
+<div class="metric"><strong>{{ catalog.write_enabled_devices }}</strong><span>Control configurado</span></div>
+<div class="metric"><strong>{{ catalog.blocked_devices }}</strong><span>Bloqueados</span></div>
 </div>
 {% if refreshed %}<div class="notice">Catálogo sincronizado correctamente.</div>{% endif %}
 <details class="sync">
@@ -104,8 +107,26 @@ input[type=text],input[type=password],select{font:inherit;border:1px solid #c9d4
 <button type="submit">Guardar selección</button>
 </form>
 {% else %}
-<p class="muted">No seleccionable en esta versión.</p>
+<p class="muted">{% if d.blocked %}Bloqueado explícitamente.{% else %}No seleccionable en esta versión.{% endif %}</p>
 {% endif %}
+<details class="policy">
+<summary>Política de seguridad · {% if d.blocked %}<span class="badge blocked">Bloqueado</span>{% elif d.temperature_policy %}<span class="badge selected">Control configurado</span>{% else %}<span class="badge">Sin escritura</span>{% endif %}</summary>
+<form method="post" action="/devices/{{ d.ref }}/policy">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="revision" value="{{ catalog.revision }}">
+<label><input type="checkbox" name="blocked" value="true"{% if d.blocked %} checked{% endif %}>Bloquear publicación y control</label>
+<small>Bloquear elimina la selección actual. Desbloquear no la recupera.</small>
+{% if "target_temperature" in d.selected_capabilities and not d.blocked %}
+<label><input type="checkbox" name="allow_write" value="true"{% if d.temperature_policy %} checked{% endif %}>Autorizar futuros cambios de temperatura desde Alexa</label>
+<div class="limits">
+<label>Mínima (°C)<input type="number" name="min_c" min="5" max="30" step="1" value="{{ d.temperature_policy.min_c if d.temperature_policy else 10 }}" required></label>
+<label>Máxima (°C)<input type="number" name="max_c" min="5" max="30" step="1" value="{{ d.temperature_policy.max_c if d.temperature_policy else 28 }}" required></label>
+</div>
+<small>La autorización local no verifica el permiso de Tuya ni habilita todavía órdenes reales.</small>
+{% endif %}
+<button type="submit">Guardar política</button>
+</form>
+</details>
 </article>
 {% else %}<p>No hay dispositivos que coincidan con los filtros.</p>{% endfor %}
 </div>

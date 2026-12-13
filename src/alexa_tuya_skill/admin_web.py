@@ -23,6 +23,7 @@ from .session import SessionStore
 from .alexa_discovery import preview_discovery
 from .alexa_state import preview_state, resolve_endpoint, EndpointUnavailable
 from .alexa_control import control_endpoint, prepare_temperature_command, OPERATIONS
+from .command_execution import execute_temperature, RequestConflict
 from .cloud_api import decimal_temperature
 from .cloud_credentials import CloudCredentials, CredentialVault
 from cryptography.exceptions import InvalidTag
@@ -186,7 +187,8 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
                                            "devices": devices, "categories": categories,
                                            "filters": filters, "refreshed": refreshed == "1",
                                            "cloud_credentials": credential_status(),
-                                           "discovery_endpoints": discovery_preview()["response"]["event"]["payload"]["endpoints"]})
+                                           "discovery_endpoints": discovery_preview()["response"]["event"]["payload"]["endpoints"],
+                                           "new_request_id": lambda: secrets.token_hex(16)})
 
     @app.get("/api/admin/alexa/discovery-preview", dependencies=[Depends(authenticate)])
     def discovery_preview():
@@ -280,6 +282,51 @@ def create_app(catalog_path=None, password=None, *, provider_factory=CloudApiPro
             raise HTTPException(502, str(exc)) from None
         except (InvalidTag, OSError, RuntimeError, TypeError, AttributeError):
             raise HTTPException(503, "Control preview unavailable; no command sent") from None
+
+    @app.post("/api/admin/alexa/control-execute", dependencies=[Depends(authenticate)])
+    def control_execute(endpoint: Annotated[str, Form()], csrf_token: Annotated[str, Form()],
+                        revision: Annotated[str, Form()], operation: Annotated[str, Form()],
+                        temperature: Annotated[str, Form()], request_id: Annotated[str, Form()],
+                        confirmation: Annotated[str, Form()]):
+        check_csrf(csrf_token)
+        if confirmation != "CONFIRM":
+            raise HTTPException(403, "Explicit confirmation required")
+        if operation not in OPERATIONS or len(temperature) > 32:
+            raise HTTPException(422, "Unsupported thermostat request")
+        if vault is None:
+            raise HTTPException(503, "Credential storage not enabled")
+        try:
+            requested = decimal_temperature(temperature)
+            payload = {OPERATIONS[operation]: {"value": requested, "scale": "CELSIUS"}}
+            store = SessionStore(path)
+            # Serialize local executions and policy/credential edits using the same lock.
+            # No nested lock is taken by the execution service or credential vault.
+            with store.locked():
+                catalog = store.load()
+                if catalog_revision(catalog) != revision:
+                    raise StaleCatalogError()
+                device = control_endpoint(catalog, endpoint)
+                record = vault.load_record()
+                if record is None:
+                    raise HTTPException(409, "No saved Cloud credentials")
+                credentials = vault.decrypt(record, catalog["project_key"])
+                provider = provider_factory(credentials.client_id, credentials.client_secret,
+                                            credentials.region, allowed_write_devices={device["id"]})
+                journal = SessionStore(Path(path).with_name("command-journal.json"))
+                return execute_temperature(catalog, endpoint, operation, payload, request_id,
+                                           provider, journal, confirmed=True)
+        except (StaleCatalogError, RequestConflict, EndpointUnavailable):
+            raise HTTPException(409, "Conflict or unavailable endpoint; review before submitting a new order") from None
+        except PermissionError:
+            raise HTTPException(403, "Control not authorized") from None
+        except KeyError:
+            raise HTTPException(404, "Endpoint or required metadata missing") from None
+        except ValueError:
+            raise HTTPException(422, "Temperature or metadata incompatible with policy or device") from None
+        except CloudApiError as exc:
+            raise HTTPException(502, str(exc)) from None
+        except (InvalidTag, OSError, RuntimeError, TypeError, AttributeError):
+            raise HTTPException(503, "Execution unavailable or result unknown; inspect device before any new request") from None
 
     @app.get("/api/admin/catalog", dependencies=[Depends(authenticate)])
     def get_catalog():

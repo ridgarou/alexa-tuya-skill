@@ -111,6 +111,28 @@ input[type=text],input[type=password],select{font:inherit;border:1px solid #c9d4
 {% endfor %}
 </details>
 {% endif %}
+{% if discovery_endpoints and cloud_credentials.usable %}
+<details class="sync">
+<summary>Alexa Device Control · Ejecutar prueba real</summary>
+<p><strong>Atención:</strong> esta operación modifica el termostato real. Comprueba los valores antes de confirmar. Para la primera prueba utiliza una consigna un grado por debajo o por encima de la actual, que siga por debajo de la temperatura ambiente.</p>
+{% for endpoint in discovery_endpoints %}
+{% if endpoint.capabilities|selectattr("interface", "equalto", "Alexa.ThermostatController")|list %}
+<form method="post" action="/api/admin/alexa/control-execute" target="_blank">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="revision" value="{{ catalog.revision }}">
+<input type="hidden" name="endpoint" value="{{ endpoint.endpointId }}">
+<input type="hidden" name="request_id" value="{{ new_request_id() }}">
+<label>Dispositivo<span>{{ endpoint.friendlyName }}</span></label>
+<label>Operación<select name="operation"><option value="SetTargetTemperature">Fijar temperatura</option><option value="AdjustTargetTemperature">Subir o bajar temperatura</option></select></label>
+<label>Temperatura o incremento (°C)<input type="number" name="temperature" step="any" min="-100" max="100" required></label>
+<label>Escribe CONFIRM<input type="text" name="confirmation" required autocomplete="off" maxlength="7" pattern="CONFIRM"></label>
+<button type="submit">Ejecutar orden real</button>
+</form>
+{% endif %}
+{% endfor %}
+<p class="muted">Recarga la página para generar un nuevo identificador de orden. Si no se confirma el resultado, verifica Smart Life o Home Assistant antes de enviar otra orden.</p>
+</details>
+{% endif %}
 <h2>Inventario y selección</h2>
 {% set category_names = {"wk":"Termostato","cz":"Enchufe","kg":"Interruptor","pc":"Regleta","mcs":"Sensor de apertura","wg2":"Gateway / alarma","wnykq":"Mando universal","qt":"Otros / IR"} %}
 {% set spec_names = {"complete":"Completa","partial":"Parcial","unavailable":"No disponible"} %}
